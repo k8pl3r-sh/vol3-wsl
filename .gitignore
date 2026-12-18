@@ -1,0 +1,30 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Local Volatility 3 checkout used as a test bench (not part of this project)
+/volatility3/
+
+# Memory images and outputs (never committed: size + sensitivity)
+samples/
+out/
+*.raw
+*.dmp
+*.lime
+*.vmem
+*.mem
+*.elf
+*.core
+
+# Generated / host-specific symbol material (rebuild with windows.wsl2profile)
+wsl2-plugin/symbols/linux/
+wsl2-plugin/symbols/*.btf
+wsl2-plugin/symbols/System.map
+wsl2-plugin/symbols/kallsyms.txt
+*.isf.json
+*.json.xz
+
+# Third-party tools (install separately, see wsl2-plugin/README.md)
+wsl2-plugin/tools/btf2json/
+*.exe
