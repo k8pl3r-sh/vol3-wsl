@@ -37,7 +37,7 @@ from volatility3.framework.layers import registry as registry_layer
 from volatility3.framework.objects import utility
 from volatility3.framework.renderers import format_hints
 from volatility3.plugins.windows import cmdline, pslist
-from volatility3.plugins.windows.registry import hivelist
+from volatility3.plugins.windows.registry import hivelist, hivescan
 
 vollog = logging.getLogger(__name__)
 
@@ -65,6 +65,49 @@ def wsl_generation(distro: Dict) -> int:
     """
     flags = distro.get("Flags")
     return 2 if isinstance(flags, int) and flags & _LXSS_FLAG_VM_MODE else 1
+
+
+def user_hives(
+    context: interfaces.context.ContextInterface,
+    config_path: str,
+    kernel_module_name: str,
+) -> Iterator[registry_layer.RegistryHive]:
+    """Yield the ``ntuser.dat`` hives: the kernel's hive list, then a pool scan.
+
+    On a live acquisition the hive list can change while memory is being read. The
+    list walk then ends early without any error, and the user hives after the break
+    are missed. The scan (big-pool table, a few seconds) recovers them.
+    """
+    seen: set = set()
+    for hive in hivelist.HiveList.list_hives(
+        context=context,
+        base_config_path=config_path,
+        kernel_module_name=kernel_module_name,
+        filter_string="ntuser.dat",
+    ):
+        seen.add(hive.hive_offset)
+        yield hive
+
+    offsets = []
+    try:
+        for cmhive in hivescan.HiveScan.scan_hives(context, kernel_module_name):
+            try:
+                name = str(cmhive.get_name() or "") if cmhive.is_valid() else ""
+            except exceptions.InvalidAddressException:
+                continue
+            if "ntuser.dat" in name.lower() and cmhive.vol.offset not in seen:
+                seen.add(cmhive.vol.offset)
+                offsets.append(cmhive.vol.offset)
+    except Exception as excp:  # noqa: BLE001 - best effort, the list walk came first
+        vollog.debug(f"Hive scan failed: {excp}")
+    if offsets:
+        vollog.info(f"{len(offsets)} user hive(s) recovered by scanning")
+        yield from hivelist.HiveList.list_hives(
+            context=context,
+            base_config_path=config_path,
+            kernel_module_name=kernel_module_name,
+            hive_offsets=offsets,
+        )
 
 
 # Host-side control-plane processes whose command lines carry VM/distro GUIDs.
@@ -95,6 +138,9 @@ class WSL2(interfaces.plugins.PluginInterface):
             ),
             requirements.VersionRequirement(
                 name="hivelist", component=hivelist.HiveList, version=(2, 0, 0)
+            ),
+            requirements.VersionRequirement(
+                name="hivescan", component=hivescan.HiveScan, version=(2, 0, 0)
             ),
         ]
 
@@ -147,12 +193,7 @@ class WSL2(interfaces.plugins.PluginInterface):
     ) -> Iterator[Dict]:
         """Yield a dict per registered WSL distro found in any user hive's Lxss key."""
         seen: set = set()
-        for hive in hivelist.HiveList.list_hives(
-            context=context,
-            base_config_path=config_path,
-            kernel_module_name=kernel_module_name,
-            filter_string="ntuser.dat",
-        ):
+        for hive in user_hives(context, config_path, kernel_module_name):
             try:
                 node_path = hive.get_key(_LXSS_KEY, return_list=True)
             except (KeyError, exceptions.InvalidAddressException,
