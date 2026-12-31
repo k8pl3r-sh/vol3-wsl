@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 from volatility3.framework import contexts, exceptions
 from volatility3.framework.automagic import linux
-from volatility3.framework.layers import physical
+from volatility3.framework.layers import physical, scanners
 from volatility3.plugins.windows import wsl2_layer
 
 MIB = 1 << 20
@@ -200,6 +200,35 @@ def test_layer_translates_gpa(guest):
     assert layer.read(0, 4) == b"CCCC"
     assert layer.read(HIGH_GPA + 0xFFC, 4) == b"BBBB"
     assert not layer.is_valid(0x1000)
+
+
+def test_scan_and_padded_read_survive_missing_pages():
+    """One non-resident page must not hide the rest of a scanner chunk."""
+    context = contexts.Context()
+    data = b"\0" * 0xFF8 + b"needle__" + b"_needle_" + b"\0" * 0xFF8 + b"CC" + b"\0" * 0xFFE
+    context.layers.add_layer(physical.BufferDataLayer(context, "phys", "phys", data))
+    # "vmmem" address space: pages 0-1 and 3 are resident, page 2 is a hole.
+    context.config["vmmem.base_layer"] = "phys"
+    context.config["vmmem.segments"] = [0, 0, 0x1000, 0x1000, 0x1000, 0x1000]
+    context.config["vmmem.segments"] += [0x3000, 0x2000, 0x1000]
+    context.layers.add_layer(wsl2_layer.WSL2Layer(context, "vmmem", "vmmem"))
+    context.config["wsl2_t.base_layer"] = "vmmem"
+    context.config["wsl2_t.segments"] = [HIGH_GPA, 0, 0x4000]
+    layer = wsl2_layer.WSL2Layer(context, "wsl2_t", "wsl2_t")
+    context.layers.add_layer(layer)
+
+    runs = [(m[0], m[1]) for m in layer.mapping(HIGH_GPA, 0x4000, ignore_errors=True)]
+    assert runs == [(HIGH_GPA, 0x2000), (HIGH_GPA + 0x3000, 0x1000)]
+    # The second pattern straddles two resident pages.
+    assert list(layer.scan(context, scanners.BytesScanner(b"needle___n"))) == [
+        HIGH_GPA + 0xFF8
+    ]
+    assert list(layer.scan(context, scanners.BytesScanner(b"CC"))) == [
+        HIGH_GPA + 0x3000
+    ]
+    assert layer.read(HIGH_GPA + 0x2FFE, 4, pad=True) == b"\0\0CC"
+    with pytest.raises(exceptions.InvalidAddressException):
+        layer.read(HIGH_GPA + 0x2FFE, 4)
 
 
 def test_stacker_fallback_layer_can_be_registered(guest, monkeypatch):

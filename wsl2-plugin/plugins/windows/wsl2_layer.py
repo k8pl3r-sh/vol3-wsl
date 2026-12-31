@@ -26,7 +26,7 @@ TranslationLayer subclass (needed for later stacker integration).
 import logging
 import os
 import re
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, Iterable, List, Optional, Tuple
 
 from volatility3.framework import exceptions, interfaces
 from volatility3.framework.configuration import requirements
@@ -88,6 +88,33 @@ class WSL2Layer(segmented.SegmentedLayer):
             segs.append((gpa, va, length, length))
         segs.sort(key=lambda s: s[0])
         self._segments = segs
+
+    def mapping(
+        self, offset: int, length: int, ignore_errors: bool = False
+    ) -> Iterable[Tuple[int, int, int, int, str]]:
+        """Like SegmentedLayer.mapping, but honest about pages that are not resident.
+
+        A segment is only an address range: the host backs guest RAM on demand, so a
+        fresh guest is full of holes. Reporting a segment as fully present makes the
+        scanner drop a whole 16 MiB chunk for a single missing page.
+        """
+        base = self.context.layers[self._base_layer]
+        holes = ignore_errors and isinstance(
+            base, interfaces.layers.TranslationLayerInterface
+        )
+        for gpa, size, va, _, name in super().mapping(offset, length, ignore_errors):
+            if not holes:
+                yield gpa, size, va, size, name
+                continue
+            start = end = va  # resident run, merged across scattered host pages
+            for sub_va, sub_size, *_rest in base.mapping(va, size, ignore_errors=True):
+                if sub_va != end:
+                    if end > start:
+                        yield gpa + start - va, end - start, start, end - start, name
+                    start = sub_va
+                end = sub_va + sub_size
+            if end > start:
+                yield gpa + start - va, end - start, start, end - start, name
 
 
 # --------------------------------------------------------------------------- #
