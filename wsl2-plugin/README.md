@@ -19,7 +19,8 @@ The WSL2 guest RAM is a large, contiguous **virtual** window inside the
 the PCI hole. Windows backs that window with scattered host physical pages, but
 `vmmemWSL`'s own page tables already encode the scatter. So the guest-physical
 → file translation only needs a thin **segmented** map (GPA → `vmmemWSL` VA)
-derived from the process's two large committed VADs.
+derived from the process's large committed VADs (one for a small guest). Pages the
+host never backed are reported as missing, so scans skip only those pages.
 
 `WSL2Stacker` (automagic, runs only for `linux.*` plugins) bootstraps the
 Windows host from the raw file, finds the target `vmmem` process, builds the
@@ -101,6 +102,18 @@ contain `-WSL2`.
 | `tools/fix_isf_metadata.py` | Rewrites btf2json's metadata block into the Volatility 3 schema (stdlib only) |
 | `tools/carve_kallsyms.py` | Same kallsyms carver as the plugin, on an exported raw guest image |
 
+## Results (December 2026)
+
+On the 4 GiB contest sample (Windows 11 build 26300, guest kernel
+`6.18.58.1-microsoft-standard-WSL2`, guest limited to 1 GiB):
+
+- `linux.pslist` lists 81 tasks, including `sleep 1029`; `linux.bash` returns the
+  planted history;
+- 56 of the 59 Linux plugins finish without error (21 of them print no rows).
+  `linux.boottime`, `linux.kallsyms` and `linux.pagecache.RecoverFs` fail, and fail the
+  same way on the exported guest image with the stock framework;
+- the ISF passes the unmodified Volatility 3 schema.
+
 ## Results (September 2026)
 
 On a Windows 11 image with an active WSL2 distro (guest kernel
@@ -122,8 +135,11 @@ On a Windows 11 image with an active WSL2 distro (guest kernel
   return no rows without any error.
 - An interrupted export is named `*.partial.raw`: it may not contain the kernel.
 - The GPA layout assumes the standard one or two segments (low RAM at 0, high RAM
-  at 4 GiB). A warning is logged for any other layout. Only the two-segment layout
-  was validated in September 2026; smaller guests rely on heuristics.
+  at 4 GiB). A warning is logged for any other layout. Two segments (September 2026)
+  and one segment (1 GiB guest, December 2026) were validated; other sizes rely on
+  heuristics.
+- `linux.vmcoreinfo` finds nothing through the layer on a guest with many
+  non-resident pages. Run it on the image exported by `windows.wsl2extract`.
 
 ## Layout
 
@@ -140,6 +156,7 @@ wsl2-plugin/
 │   │   └── kallsyms.py     # dependency-free kallsyms carver core
 │   └── linux/__init__.py   # same snippet, for future linux.* plugins
 ├── notes/                  # research notes (French)
+├── tests/                  # pytest: layer, kallsyms carver, distro discovery
 ├── symbols/                # kernel banner/release of the reference image (ISF not versioned)
 └── tools/                  # make-isf.sh, fix_isf_metadata.py, carve_kallsyms.py
 ```

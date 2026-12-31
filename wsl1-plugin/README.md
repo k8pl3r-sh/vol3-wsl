@@ -30,7 +30,8 @@ its **pico processes** (the "Linux processes").
    are excluded naturally.
 3. **Registered WSL1 distros**: registry key `...\CurrentVersion\Lxss`, for
    distros whose `Flags` value has the VM_MODE bit (`0x8`) clear. The `Version` value
-   is the registration format and does not tell WSL1 from WSL2.
+   is the registration format and does not tell WSL1 from WSL2. A hive scan completes
+   the kernel's hive list, which can be cut short in a live acquisition.
 
 ## Usage
 
@@ -70,6 +71,10 @@ vol -f host.raw windows.memmap  --pid <pico_PID>
   [WRITEUP.md](../WRITEUP.md) §8 and §9).
 
 ## Example output
+
+The December 2026 contest sample (Windows 11 build 26300) gives the same picture: 5 pico
+processes, marker included, all with `PicoCtx->EPROC = OK`. The example below is from
+September 2026.
 
 Image: Windows 11 build 26100 with an **active WSL1 distro** and a planted
 `sleep 10000000` marker (September 2026). The `Created`, `Active` and `EPROCESS`

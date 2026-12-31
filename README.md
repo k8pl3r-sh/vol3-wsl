@@ -68,6 +68,7 @@ vol3-wsl/
 ├── README.md            this file
 ├── WRITEUP.md           technical report (contest write-up)
 ├── LICENSE              MIT
+├── lab/                 script that builds the test VM and its memory image
 ├── wsl1-plugin/         WSL1 / pico-process plugins (Windows structures only)
 └── wsl2-plugin/         WSL2 layer, stacker, profile carving and helper tools
 ```
@@ -75,6 +76,18 @@ vol3-wsl/
 Memory images and generated ISF files are not versioned (size and sensitivity).
 
 ## Status
+
+**December 2026**, one 4 GiB Windows 11 image (build 26300) with a WSL1 and a WSL2
+distro running, supplied as the contest sample and compared with `ps` output saved in
+each distro:
+
+- **WSL1** — the 5 pico processes, including the planted `sleep` marker.
+- **WSL2** — kernel `6.18.58.1-microsoft-standard-WSL2`, ISF built from the image
+  alone: 81 guest tasks and the planted bash history recovered. 56 of the 59 Linux
+  plugins of Volatility 2.28.2 finish without error; the three others fail the same way
+  on an exported guest image ([WRITEUP.md](WRITEUP.md) sections 6.4 and 8).
+
+Earlier images, **September 2026**:
 
 - **WSL1** — validated end to end on a Windows 11 (build 26100) image with an
   active WSL1 distro (September 2026): 5 pico processes recovered, including a

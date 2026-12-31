@@ -3,7 +3,7 @@
 **Technical research report — Digital Forensics & Incident Response**
 
 *Author: K8pl3r*
-*Version 1.2 — 2026-12-31*
+*Version 1.3 — 2026-12-31*
 
 ---
 
@@ -23,11 +23,12 @@ required Linux symbol profile (ISF) **entirely from the memory image**, with no
 access to the live machine and no external kernel package. For **WSL1**, which is a
 system-call compatibility layer with no Linux kernel, we identify the "Linux"
 processes as Windows *pico processes* using only native NT kernel structures. Both
-toolchains were validated against real memory images: the WSL2 path recovers the
-full guest process tree (181 processes, including a planted marker) and produces a
-schema-valid ISF that, in a static check, provides the symbols and types needed by
-31 of 33 Volatility Linux plugins; the WSL1 path enumerates the pico processes
-(including a planted marker) and verifies their binding to the compat layer. We
+toolchains were validated against real memory images, the latest being a 4 GiB
+Windows 11 image in which both generations are running. On it, the WSL2 path
+recovers the guest process tree and the planted bash history, builds a schema-valid
+ISF for a 6.18 kernel, and lets 56 of the 59 Linux plugins of Volatility 2.28.2
+finish without error; the WSL1 path enumerates the pico processes (including a
+planted marker) and verifies their binding to the compat layer. We
 discuss the incident-response scenarios these tools enable — notably
 multi-environment developer and CI/CD hosts — and we state the method's limits
 honestly, including WSL1 Linux PIDs, which earlier work recovered on 2017-era builds
@@ -112,8 +113,9 @@ investigation may not have.
 
 ### 2.1 WSL2: a real Linux kernel in a Hyper-V utility VM
 
-WSL2 runs an actual Linux kernel (a Microsoft build; the image analyzed in this
-work reports `6.6.87.2-microsoft-standard-WSL2`) inside a lightweight,
+WSL2 runs an actual Linux kernel (a Microsoft build; the images analyzed in this
+work report `6.6.87.2-microsoft-standard-WSL2` and
+`6.18.58.1-microsoft-standard-WSL2`) inside a lightweight,
 Hyper-V-backed *utility virtual machine*. On the host, the guest's RAM is backed by
 a user-mode process named `vmmemWSL` (other VMs follow the same
 pattern, e.g. `vmmemCmZygote` for a container-manager VM, and plain `vmmem` for
@@ -255,7 +257,10 @@ LinuxIntel        guest virtual  → GPA        (guest page-table walk)
 
 The two guest-RAM segments are derived from the largest *committed* memory regions
 (VADs) of `vmmemWSL`; the giant reserved, non-committed region is excluded because
-it is not guest RAM. A stacker inserts this layer automatically for Linux plugins:
+it is not guest RAM. A guest small enough to fit below the PCI hole has a single
+segment. The host backs guest RAM on demand, so a recently started guest has many
+pages that were never touched: the layer reports only resident pages, otherwise the
+framework's scanner would skip a whole 16 MiB chunk for one missing page. A stacker inserts this layer automatically for Linux plugins:
 it bootstraps the Windows host profile itself (because the Windows automagic is
 disabled when a Linux plugin runs), locates the target utility VM, builds the layer,
 and lets the framework stack a Linux translation layer on top. The kernel banner
@@ -279,7 +284,9 @@ present in memory:
   carver locates `kallsyms_token_index` (an anchor of exactly 256 × u16 entries),
   validates it against `kallsyms_token_table`, decodes the compressed name stream,
   and computes each symbol's address from the offset array and relative base
-  (`CONFIG_KALLSYMS_BASE_RELATIVE` with absolute-percpu encoding).
+  (`CONFIG_KALLSYMS_BASE_RELATIVE`). It handles the signed encoding with absolute
+  per-CPU symbols (6.6 guest) and the plain unsigned offsets of recent kernels (6.18
+  guest).
 
 The carver additionally **de-shifts KASLR** so the produced `System.map` holds
 canonical, link-time addresses (the convention a Linux profile expects; the
@@ -309,7 +316,8 @@ reads three signals, all from native Windows structures:
    distribution, running or not. The generation is the `LXSS_DISTRO_FLAGS_VM_MODE`
    bit (`0x8`) of its `Flags` value, as defined in Microsoft's WSL sources. The
    `Version` value is misleading: it is the registration format, and a running WSL1
-   distribution also carries `Version = 2`.
+   distribution also carries `Version = 2`. The kernel's hive list can be
+   inconsistent in a live acquisition, so a hive scan completes the list walk.
 
 Because a pico process is a real `_EPROCESS`, part of its NT view stays accessible
 with the standard Windows plugins once the pico processes are identified. On the
@@ -359,9 +367,11 @@ and cell text must avoid characters outside the console code page.
 All results were obtained with Volatility 3 (framework version 2.28.2) on Windows,
 against physical-memory acquisitions of a Windows 11 host on which WSL was exercised
 with a planted marker process (`sleep` with a long argument) so that a known Linux
-process could be located end-to-end. Two acquisitions were used, both from September
+process could be located end-to-end. Two acquisitions date from September
 2026: one with a WSL2 distribution active, and one with a WSL1 distribution active.
-The guest kernel in the WSL2 image is `6.6.87.2-microsoft-standard-WSL2`.
+The guest kernel in that WSL2 image is `6.6.87.2-microsoft-standard-WSL2`. Sections
+6.2 and 6.3 report those results. A third acquisition, from December 2026, has both
+generations active and was analyzed with the current code (Section 6.4).
 
 ### 6.2 WSL2 results
 
@@ -445,6 +455,43 @@ can be continued per build.
 | Control (WSL2 host) | drivers present, 0 pico (no false positives) |
 | Linux PID recovery | Not resolved (lxcore-internal; documented) |
 
+### 6.4 December 2026: both generations in one 4 GiB image
+
+This image is the memory sample supplied with the submission. `lab/New-WslLab.ps1`
+builds the virtual machine that produced it: Windows 11 Enterprise Evaluation build
+26300, 4 GiB of RAM, no network adapter, WSL 3.0.5.0, and the same Ubuntu 24.04 root
+file system imported once as a WSL1 and once as a WSL2 distribution (guest limited to
+1 GiB). The output of `ps` in each distribution was saved just before the
+acquisition, as ground truth.
+
+The first capture of this machine revealed three defects that the September images had
+not: scans dropped every chunk that contained a non-resident guest page, the carver
+did not know the kallsyms encoding of the 6.18 kernel, and a smeared hive list hid the
+registered distributions. All three were fixed. The figures below come from a second
+capture, with the fixed code.
+
+**Table 5 — December 2026 results (framework 2.28.2, unmodified).**
+
+| Measurement | Result |
+|---|---|
+| WSL1 pico processes | 5: the 5 long-lived processes in `ps`, incl. marker `sleep 10000000`; back-pointer verified 5/5 |
+| Registered distributions | both named, generation correct for each |
+| Guest kernel | `6.18.58.1-microsoft-standard-WSL2` |
+| Guest tasks (`linux.pslist`) | 81, incl. every long-lived process in `ps` and marker `sleep 1029` |
+| Bash history (`linux.bash`) | 6 commands: the 5 planted ones and the marker |
+| kallsyms symbols decoded | 193,789; identical `System.map` from two different boots |
+| ISF schema validation | Valid against the framework's own schema |
+| Linux plugins finishing without error | 56 of 59 (2 of them given their mandatory argument) |
+
+The guest was also exported with `windows.wsl2extract` and analyzed with the stock
+framework alone. Of the 57 Linux plugins that need no argument, 56 print exactly the
+same output both ways, including the three that fail. The exception is
+`linux.vmcoreinfo`, which finds its note only in the exported image (Section 8).
+
+Finishing without error is not the same as finding something: 21 of the 56 plugins
+print no rows. Most of these look for tampering, which this guest does not contain, and
+no such artifact was planted to test them.
+
 ---
 
 ## 7. A suggested analyst workflow
@@ -472,7 +519,22 @@ The suite supports a simple, repeatable triage sequence on a Windows image.
 
 The method's boundaries are stated plainly.
 
-**WSL2 — symbol completeness.** Two of the 33 Linux plugins checked are not fully
+**WSL2 — plugins that fail on the 6.18 guest.** Three plugins of framework 2.28.2 stop
+with an error, through the layer and on the exported image alike. `linux.boottime`
+needs the symbol `tk_core`, which this kernel no longer has (it has
+`timekeeper_data`); for the same reason `linux.pslist` shows no creation times.
+`linux.kallsyms` lists the symbols, then stops on a `TypeError` in the framework, which
+passes an integer where its own helper requires a pointer. `linux.pagecache.RecoverFs`
+reads `page.index`, a member this kernel's type information does not have.
+
+**WSL2 — non-resident pages.** Guest pages that the host never backed are absent from
+the image. Plugins that scan the kernel's *virtual* address space can skip a large page
+that is only partly resident; this is the likely reason why `linux.vmcoreinfo` returns
+nothing through the layer. Exporting the guest, which fills missing pages with zeros,
+avoids the problem.
+
+**WSL2 — symbol completeness (September 2026, 6.6 guest).** Two of the 33 Linux plugins
+in the static check are not fully
 usable with the carved profile. `linux.boottime` depends on a symbol (`tk_core`)
 whose type is an anonymous structure that `btf2json` leaves unresolved;
 `linux.kallsyms` depends on a symbol table entry (`kallsyms_seqs_of_names`) that
@@ -488,8 +550,8 @@ that a candidate BTF blob's string section contains real type names, so it selec
 the true kernel BTF rather than a stray copy and reports honestly when the kernel
 image is not resident. The GPA reconstruction assumes the standard guest-RAM
 layout (one segment, or two around the PCI hole); unusual layouts would need cross-checking against hypervisor
-partition metadata. Only the
-two-segment case was validated in September 2026; smaller guests rely on heuristics. Profile carving accepts only kernel banners containing
+partition metadata. The two-segment case was validated in September 2026 and the
+one-segment case (1 GiB guest) in December 2026; sizes in between rely on heuristics. Profile carving accepts only kernel banners containing
 `-WSL2`; VMs other than the WSL2 one are untested.
 
 **WSL2 — exported image.** A `.raw` written by `windows.wsl2extract` needs an ISF
@@ -506,8 +568,8 @@ Lewis et al. [8] recovered them for Windows 10 1703 and 1709. The NT parent is t
 launcher, not the Linux parent, so the NT process tree does not reflect Linux `fork`
 relationships.
 
-**Scope of validation.** Results were obtained on a Windows 11 host family and a
-single WSL2 guest kernel version, with planted markers. Broader validation across
+**Scope of validation.** Results were obtained on a Windows 11 host family and two
+WSL2 guest kernel versions, with planted markers. Broader validation across
 Windows builds, guest kernel versions, and acquisition tools is future work.
 
 ---
@@ -560,8 +622,8 @@ WSL2, a guest-memory reconstruction that avoids hypervisor reversing and a symbo
 profile carved entirely from the image; for WSL1, a pico-process identification and
 enrichment capability built solely on native Windows structures. Both paths were
 validated against real acquisitions, recovering planted marker processes end-to-end
-and, for WSL2, producing a profile that meets the static prerequisites of 31 of
-the 33 Linux plugins checked — with no live access and no external kernel
+and, for WSL2, producing a profile with which 56 of the 59 Linux plugins finish
+without error on the latest image — with no live access and no external kernel
 package.
 
 Future work follows directly from the stated limits: completing the two outstanding
@@ -580,8 +642,9 @@ The suite runs under Volatility 3 (framework 2.28.2). Detection requires only th
 Windows profile the framework loads automatically from the kernel PDB. The WSL2
 deep-dive additionally requires assembling the ISF from the in-process carve; the
 WSL1 path requires no additional inputs. Marker processes (`sleep` with a long
-argument) were used in both acquisitions to provide a known ground-truth Linux
-process for end-to-end verification. Exact command invocations are provided with the
+argument) were used in every acquisition to provide a known ground-truth Linux
+process for end-to-end verification. The December 2026 image can be rebuilt with
+`lab/New-WslLab.ps1` (Hyper-V host, administrator rights). Exact command invocations are provided with the
 suite's user documentation.
 
 ## References
