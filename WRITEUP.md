@@ -3,7 +3,7 @@
 **Technical research report — Digital Forensics & Incident Response**
 
 *Author: K8pl3r*
-*Version 1.1 — 2026-12-18*
+*Version 1.2 — 2026-12-31*
 
 ---
 
@@ -12,25 +12,26 @@
 The Windows Subsystem for Linux (WSL) is now a routine component of developer
 workstations and Windows-based continuous-integration (CI/CD) hosts, yet it is a
 persistent blind spot for host-based memory forensics. A Windows memory image
-contains the state of one or more Linux environments, but standard tooling cannot
-interpret them: the two WSL generations use fundamentally different mechanisms, and
-neither is addressed by the default Windows or Linux analysis paths of a memory
-forensics framework. This report presents a suite of Volatility 3 plugins that
-closes that gap for both generations. For **WSL2**, which runs a genuine Linux
-kernel inside a Hyper-V utility virtual machine, we reconstruct the guest
-physical address space from the host image without reversing the hypervisor's
-second-level address translation, and we build the required Linux symbol profile
-(ISF) **entirely from the memory image**, with no access to the live machine and no
-external kernel package. For **WSL1**, which is a system-call compatibility layer
-with no Linux kernel, we identify the "Linux" processes as Windows *pico processes*
-using only native NT kernel structures. Both toolchains were validated against real
-memory images: the WSL2 path recovers the full guest process tree (181 processes,
-including a planted marker) and produces a schema-valid ISF for which 31 of 33
-Volatility Linux plugins are immediately usable; the WSL1 path enumerates the pico
-processes (including a planted marker) and verifies their binding to the compat
-layer. We discuss the incident-response scenarios these tools enable — notably
+contains the state of one or more Linux environments, but stock Volatility 3 does
+not interpret them: the two WSL generations use fundamentally different mechanisms,
+and neither is addressed by its default Windows or Linux analysis paths. This report
+presents a suite of Volatility 3 plugins that closes that gap for both generations.
+For **WSL2**, which runs a genuine Linux kernel inside a Hyper-V utility virtual
+machine, we reconstruct the guest physical address space from the host image without
+reversing the hypervisor's second-level address translation, and we build the
+required Linux symbol profile (ISF) **entirely from the memory image**, with no
+access to the live machine and no external kernel package. For **WSL1**, which is a
+system-call compatibility layer with no Linux kernel, we identify the "Linux"
+processes as Windows *pico processes* using only native NT kernel structures. Both
+toolchains were validated against real memory images: the WSL2 path recovers the
+full guest process tree (181 processes, including a planted marker) and produces a
+schema-valid ISF that, in a static check, provides the symbols and types needed by
+31 of 33 Volatility Linux plugins; the WSL1 path enumerates the pico processes
+(including a planted marker) and verifies their binding to the compat layer. We
+discuss the incident-response scenarios these tools enable — notably
 multi-environment developer and CI/CD hosts — and we state the method's limits
-honestly, including the WSL1 Linux-PID recovery problem that remains open.
+honestly, including WSL1 Linux PIDs, which earlier work recovered on 2017-era builds
+and which this suite does not yet recover on current ones.
 
 **Keywords:** memory forensics, incident response, Windows Subsystem for Linux,
 WSL1, WSL2, pico process, Volatility 3, Hyper-V, BTF, kallsyms, dead-box analysis.
@@ -46,8 +47,8 @@ analyst's framework understands the operating system in the image. The Windows
 Subsystem for Linux breaks that assumption twice over. WSL lets a Windows host run
 Linux user-space; it ships in two architecturally distinct generations that coexist
 on the same machine, and a Windows memory image of such a host embeds Linux state
-that neither the Windows nor the Linux analysis path of a stock framework will
-surface.
+that the stock Volatility 3 plugins either miss (WSL2) or do not identify as Linux
+(WSL1).
 
 This matters because of *where* WSL is deployed. It is heavily used by developers,
 who frequently run several distributions at once, mix the two WSL generations, and
@@ -65,7 +66,8 @@ analyzable from a host memory image. The contributions are:
    Page Tables, by reusing address-translation state that the host already holds.
 2. **A dump-only Linux symbol-profile (ISF) pipeline** for WSL2 that carves the
    kernel's type information and symbol table directly from the image, removing the
-   usual dependency on a matching `vmlinux` or live machine.
+   usual dependency on a matching `vmlinux` or live machine, and running in-process
+   without first exporting the guest.
 3. **A WSL1 detection and pico-process enumeration capability** built exclusively
    on native Windows kernel structures, deliberately sharing no mechanism with the
    WSL2 path because the underlying technology is different.
@@ -80,9 +82,29 @@ describe the methodology and the plugin implementation. Section 6 reports the
 validation results. Section 7 proposes an analyst workflow. Sections 8–10 cover
 limitations, related work, and conclusions.
 
-*Figure 1 — Placeholder: high-level map of a developer/CI Windows host showing the
-Windows kernel, one or more WSL2 utility VMs, and WSL1 pico processes, and where
-each is captured in a single physical-memory acquisition.*
+### 1.1 Why this submission
+
+**Motivation.** An analyst who receives a Windows memory image from a developer
+workstation or a build agent should not have to stop where Linux begins. The stock
+plugins offer no path from that image to the Linux activity, and the usual remedy,
+building a profile from the matching kernel, assumes material that a dead-box
+investigation may not have.
+
+**What it offers the Volatility community:**
+
+- **The existing Linux plugins, unchanged.** `WSL2Stacker` places the guest under
+  the framework's own layers, so `linux.pslist` or `linux.pstree` runs directly on
+  the Windows image. No intermediate guest dump or wrapper plugin is needed.
+- **One input.** The kernel banner, types and symbols are all carved from the same
+  image. Only the final conversion uses an external tool (`btf2json`), offline.
+- **Both generations in one suite.** WSL1 and WSL2 need opposite methods, and an
+  analyst rarely knows in advance which one a host used.
+- **Checkable results.** Planted markers, a negative control, and a
+  symbol-by-symbol comparison with an independent extractor (Section 6) let a
+  reviewer verify the claims.
+- **Stated limits.** Known defects, untested configurations and earlier work are
+  listed in Sections 8 and 9, and values that could not be established are not
+  displayed.
 
 ---
 
@@ -93,9 +115,9 @@ each is captured in a single physical-memory acquisition.*
 WSL2 runs an actual Linux kernel (a Microsoft build; the image analyzed in this
 work reports `6.6.87.2-microsoft-standard-WSL2`) inside a lightweight,
 Hyper-V-backed *utility virtual machine*. On the host, the guest's RAM is backed by
-a user-mode process named `vmmemWSL` (other utility VMs follow the same pattern,
-e.g. `vmmemCmZygote` for the container backend, and plain `vmmem` for classic
-Hyper-V VMs). All running WSL2 distributions share a single utility VM.
+a user-mode process named `vmmemWSL` (other VMs follow the same
+pattern, e.g. `vmmemCmZygote` for a container-manager VM, and plain `vmmem` for
+classic Hyper-V VMs). All running WSL2 distributions share a single utility VM.
 
 Because it is a VM, WSL2 introduces the classic *two-level* addressing problem.
 Inside the guest, a virtual address is translated to a **Guest Physical Address
@@ -179,8 +201,8 @@ an interpretable way.
 ### 3.2 CI/CD build agents and container backends
 
 Windows CI/CD hosts commonly invoke WSL to run Linux build and test steps, and the
-WSL2 utility VM is the execution backend for mainstream container tooling on
-Windows (surfacing as a distinct `vmmem`-class backing process). In an intrusion or
+WSL2 utility VM can be the execution backend for container tooling on Windows (Docker
+Desktop registers its own `docker-desktop` WSL2 distribution). In an intrusion or
 supply-chain investigation on such a host, the relevant execution — a malicious
 build step, a backdoored dependency, an attacker shell — may have run *inside* the
 Linux environment. The analyst must determine which environment executed, and then
@@ -196,9 +218,6 @@ and ran? For a WSL2 guest, what was the Linux process tree, and what user activi
 and artifacts can be recovered? For WSL1, which host processes are actually Linux
 pico processes, and what does the NT view reveal about them?* The suite is organized
 to answer exactly these questions, as described next.
-
-*Figure 2 — Placeholder: decision flow for an analyst — from "WSL present?" through
-"WSL1 or WSL2?" to the corresponding plugin path.*
 
 ---
 
@@ -239,9 +258,11 @@ The two guest-RAM segments are derived from the largest *committed* memory regio
 it is not guest RAM. A stacker inserts this layer automatically for Linux plugins:
 it bootstraps the Windows host profile itself (because the Windows automagic is
 disabled when a Linux plugin runs), locates the target utility VM, builds the layer,
-and lets the framework stack a Linux translation layer on top. The KASLR shift is
-resolved by scanning for the kernel banner and aligning it to the profile, which is
-robust across guest reboots.
+and lets the framework stack a Linux translation layer on top. The kernel banner
+selects the matching profile, and the KASLR shift is then computed by the
+framework's `find_aslr`, which scans guest memory for `init_task` and compares it
+with the profile. Because the shift is derived from the image, one profile should
+serve every boot of the same kernel build.
 
 ### 4.3 WSL2: building the Linux profile from the image alone
 
@@ -269,18 +290,14 @@ normalizes the profile metadata so that it satisfies the framework's schema. The
 entire process runs in-memory against the reconstructed layer, so no export of the
 multi-gigabyte guest image is required.
 
-*Figure 3 — Placeholder: the dump-only ISF pipeline — from the reconstructed WSL2
-layer, carve BTF + banner + kallsyms → System.map, then assemble and validate the
-ISF.*
-
 ### 4.4 WSL1: identifying pico processes from Windows structures
 
 The WSL1 path performs no address reconstruction and builds no Linux symbols. It
-relies on three independent signals, all read from native Windows structures:
+reads three signals, all from native Windows structures:
 
 1. **Drivers:** the presence of `lxcore.sys` and `lxss.sys` in the loaded-module
-   list is a strong, version-independent indicator that the WSL1 subsystem is
-   installed and active.
+   list shows that the WSL1 subsystem is installed and loaded. It does
+   not show that a distribution was running (see the control in Section 6.3).
 2. **Pico processes:** the definitive marker of a WSL1 "Linux process" is a
    **non-NULL `PicoContext`** field in its `_EPROCESS`. This was chosen deliberately
    over the `Flags3.Minimal` bit: the profile represents `Flags3` as a raw integer
@@ -288,13 +305,18 @@ relies on three independent signals, all read from native Windows structures:
    ordinary *minimal* system processes (System, Registry, Memory Compression) are
    **not** pico — they carry a NULL `PicoContext`. The `PicoContext` test therefore
    isolates WSL1 cleanly with no false positives from system minimal processes.
-3. **Registered distributions:** the per-user registry key that records WSL
-   distributions distinguishes generations by a version value; filtering it to
-   version 1 enumerates WSL1 distributions even when none is currently running.
+3. **Registered distributions:** the per-user `Lxss` registry key records every WSL
+   distribution, running or not. The generation is the `LXSS_DISTRO_FLAGS_VM_MODE`
+   bit (`0x8`) of its `Flags` value, as defined in Microsoft's WSL sources. The
+   `Version` value is misleading: it is the registration format, and a running WSL1
+   distribution also carries `Version = 2`.
 
-Because a pico process is a real `_EPROCESS`, its NT view — process tree, threads,
-handles, memory regions — is fully accessible with the standard Windows plugins once
-the pico processes are identified.
+Because a pico process is a real `_EPROCESS`, part of its NT view stays accessible
+with the standard Windows plugins once the pico processes are identified. On the
+reference image `windows.pslist`, `windows.memmap` and `windows.vadinfo` work, and
+the last one gives the rootfs paths of the mapped ELF files. `windows.handles` and
+`windows.dlllist` return nothing, because lxcore does not use the NT handle table
+and a pico process has no PEB.
 
 ---
 
@@ -307,17 +329,17 @@ alongside the shipped plugins without shadowing them. Table 2 lists the componen
 
 | Component | Kind | Purpose |
 |---|---|---|
-| `windows.wsl2` | Plugin | Detect utility VMs (`vmmemWSL`, container backend, Hyper-V) and registered distributions; correlate running distros to their VM. |
+| `windows.wsl2` | Plugin | Detect utility VMs (`vmmemWSL`, `vmmemCmZygote`, Hyper-V) and registered distributions; correlate running distros to their VM. |
 | `WSL2Layer` | Layer | GPA → `vmmem` VA segmented translation layer. |
 | `WSL2Stacker` | Automagic | Build the full layer stack so `linux.*` plugins run on the guest. |
 | `windows.wsl2walk` | Plugin | Validate the layer by scanning for the kernel banner in GPA space. |
-| `windows.wsl2extract` | Plugin | Export the guest as a standalone Linux `.raw` (file offset = GPA) for native Linux analysis. |
+| `windows.wsl2extract` | Plugin | Export the guest as a standalone Linux `.raw` (file offset = GPA). |
 | `windows.wsl2profile` | Plugin | Carve BTF + banner + `System.map` (kallsyms) in-process from the image. |
 | `carve_kallsyms.py` | Tool | Dependency-free kallsyms → `System.map` carver (shared core; also runs on an exported `.raw`). |
 | `fix_isf_metadata.py`, `make-isf.sh` | Tools | Assemble and normalize the ISF from the carved inputs. |
-| `windows.wsl1` | Plugin | Detect WSL1: `lxcore`/`lxss` drivers, pico processes, version-1 distributions. |
+| `windows.wsl1` | Plugin | Detect WSL1: `lxcore`/`lxss` drivers, pico processes, registered distributions. |
 | `windows.wsl1pico` | Plugin | Enumerate pico processes as an NT tree, with pico-specific attributes and a verified compat-layer back-link. |
-| `windows.wsl1probe` | Tool | Research/RE aid: dump the `PicoContext` region for offline structure analysis. |
+| `windows.wsl1probe` | Plugin | Research/RE aid: dump the `PicoContext` region for offline structure analysis. |
 
 Two implementation details generalize beyond this project and are worth recording.
 First, the WSL2 in-process kallsyms carve reuses the *same* dependency-free decoder
@@ -337,9 +359,9 @@ and cell text must avoid characters outside the console code page.
 All results were obtained with Volatility 3 (framework version 2.28.2) on Windows,
 against physical-memory acquisitions of a Windows 11 host on which WSL was exercised
 with a planted marker process (`sleep` with a long argument) so that a known Linux
-process could be located end-to-end. Two acquisitions were used: one with a WSL2
-distribution active, and one with a WSL1 distribution active. The guest kernel in
-the WSL2 image is `6.6.87.2-microsoft-standard-WSL2`.
+process could be located end-to-end. Two acquisitions were used, both from September
+2026: one with a WSL2 distribution active, and one with a WSL1 distribution active.
+The guest kernel in the WSL2 image is `6.6.87.2-microsoft-standard-WSL2`.
 
 ### 6.2 WSL2 results
 
@@ -349,25 +371,26 @@ from the host image. `linux.pslist` recovers the guest process tree — 181 proc
 entries — including the planted marker (`sleep`, guest PID 1029, child of `bash`),
 demonstrating that the full guest virtual→GPA→host-physical→file translation chain
 resolves correctly. Because a standard Linux profile and Intel layer are produced,
-the broader `linux.*` family (process, memory, and artifact plugins) is applicable
-by construction.
+the broader `linux.*` family can be started the same way; its prerequisites are
+assessed under *Profile readiness* below.
 
 **Symbol-profile accuracy.** The carved `System.map` was compared against an
-independent reference extractor as an oracle. Of the reference's 115,943 symbols,
-**115,934 match at the exact address** (≈ 99.99%). The residual differences are
-benign and explained: duplicate symbol names (the map legitimately lists both), and
-one non-kallsyms symbol (`swapper_pg_dir`, derived from page tables rather than from
-kallsyms). The carver decoded 186,378 kallsyms symbols and additionally synthesized
-the seven kallsyms table symbols required by the framework's kallsyms plugin. KASLR
-was de-shifted by the measured slide so that, for example, `init_task` resolves to
-its canonical address, matching the reference.
+independent reference extractor, `pakunoda`, as an oracle. Of the reference's
+115,943 symbols, **115,934 match at the exact address** (≈ 99.99%). The residual
+differences are benign and explained: duplicate symbol names (the map legitimately
+lists both), and one non-kallsyms symbol (`swapper_pg_dir`, derived from page tables
+rather than from kallsyms). The carver decoded 186,378 kallsyms symbols and
+additionally synthesized the seven kallsyms table symbols required by the
+framework's kallsyms plugin. KASLR was de-shifted by the measured slide so that, for
+example, `init_task` resolves to its canonical address, matching the reference.
 
 **Profile readiness.** After metadata normalization, the assembled ISF validates
-against the framework's ISF schema, and a plugin-readiness check reports **31 of 33
-Linux plugins ready, one degraded, and one broken**. The degraded and broken cases
-are understood and documented (Section 8) and are attributable to a converter
-type-resolution limitation and to a symbol that is genuinely absent from this kernel
-build — not to the reconstruction method.
+against the framework's ISF schema, and `pakunoda validate` reports **31 of 33 Linux
+plugins ready, one degraded, and one broken**. This is a static check that the
+symbols and types each plugin needs are present; it is not a run of all 31 plugins.
+The degraded and broken cases are understood and documented (Section 8) and are
+attributable to a converter type-resolution limitation and to a symbol that is
+genuinely absent from this kernel build — not to the reconstruction method.
 
 **Table 3 — WSL2 validation summary.**
 
@@ -377,9 +400,9 @@ build — not to the reconstruction method.
 | Guest kernel | `6.6.87.2-microsoft-standard-WSL2` |
 | kallsyms symbols decoded | 186,378 (+7 synthesized table symbols) |
 | Symbol address agreement vs. oracle | 115,934 / 115,943 (≈ 99.99%) |
-| ISF schema validation | Valid (with warnings) |
-| Linux plugin readiness | 31 ready / 1 degraded / 1 broken (of 33) |
-| External inputs required | None (dump-only) |
+| ISF schema validation (`pakunoda validate`) | Valid (with warnings) |
+| Linux plugin readiness (static check) | 31 ready / 1 degraded / 1 broken (of 33) |
+| External data required | None (dump-only; `btf2json` is needed as a tool) |
 
 ### 6.3 WSL1 results
 
@@ -403,7 +426,7 @@ qword at `PicoContext + 0x08` is a back-pointer to the owning `_EPROCESS` (verif
 on 5/5), and the pointer at `PicoContext + 0x00` references a single **shared**
 lxcore object (identical for every pico process — the provider/global, not
 per-process state). The back-pointer is now surfaced by `windows.wsl1pico` as a
-consistency check (a mismatch would indicate tampering). The per-process **Linux
+consistency check (a mismatch would deserve investigation). The per-process **Linux
 PID**, however, is not a plain field of the first page; it resides behind further
 per-process pointers into lxcore's undocumented `LXP_PROCESS`-class structure, whose
 layout varies by build and whose types are not present in the Windows PDB.
@@ -428,25 +451,20 @@ can be continued per build.
 
 The suite supports a simple, repeatable triage sequence on a Windows image.
 
-1. **Inventory.** Run the WSL2 detection plugin to enumerate utility VMs
-   (including the container backend) and registered distributions, and the WSL1
-   detection plugin to enumerate compat-layer drivers, pico processes, and
-   version-1 distributions. This establishes which Linux environments existed and
+1. **Inventory.** Run the WSL2 detection plugin to enumerate utility VMs and
+   registered distributions, and the WSL1 detection plugin to enumerate compat-layer
+   drivers and pico processes. This establishes which Linux environments existed and
    which ran.
 2. **WSL2 deep-dive.** For a running WSL2 guest, carve the profile inputs
    in-process, assemble and validate the ISF, and then run the standard `linux.*`
-   plugins (process tree, memory, and artifact plugins) against the guest. When a
-   fully self-contained Linux artifact is preferred, export the guest to a standalone
-   `.raw` for native Linux analysis.
+   plugins (process tree, memory, and artifact plugins) against the guest. The guest
+   can also be exported to a standalone `.raw` (see Section 8 for the ISF it needs).
 3. **WSL1 deep-dive.** Enumerate pico processes, review the NT process tree and
-   parentage, and pivot to the standard Windows plugins (handles, memory) on the
-   pico PIDs of interest. Treat the NT parent as the launcher, not the Linux parent.
+   parentage, and pivot to `windows.vadinfo` and `windows.memmap` on the pico PIDs of
+   interest. Treat the NT parent as the launcher, not the Linux parent.
 4. **Corroborate.** Cross-reference running environments against registered
    distributions and control-plane processes to reconstruct which distribution ran
    under which VM or session.
-
-*Figure 4 — Placeholder: the triage sequence as a swimlane (Inventory → WSL2 path /
-WSL1 path → corroboration), annotated with the plugin used at each step.*
 
 ---
 
@@ -454,30 +472,39 @@ WSL1 path → corroboration), annotated with the plugin used at each step.*
 
 The method's boundaries are stated plainly.
 
-**WSL2 — symbol completeness.** Two of the 33 Linux plugins are not immediately
-usable with the carved profile. One depends on a symbol whose type is an anonymous
-structure that the BTF-based converter leaves unresolved; the other depends on a
-symbol table entry (`kallsyms_seqs_of_names`) that does not exist in this kernel
-build (an independent reference extractor is degraded for the same reason). Neither
-is a defect of the reconstruction. A third symbol commonly expected in Linux
-profiles, `swapper_pg_dir`, is not a kallsyms symbol and would have to be derived
-from page tables.
+**WSL2 — symbol completeness.** Two of the 33 Linux plugins checked are not fully
+usable with the carved profile. `linux.boottime` depends on a symbol (`tk_core`)
+whose type is an anonymous structure that `btf2json` leaves unresolved;
+`linux.kallsyms` depends on a symbol table entry (`kallsyms_seqs_of_names`) that
+does not exist in this kernel build (an independent reference extractor is degraded
+for the same reason). Neither is a defect of the reconstruction. A third symbol
+commonly expected in Linux profiles, `swapper_pg_dir`, is not a kallsyms symbol and
+would have to be derived from page tables.
 
 **WSL2 — residency and build dependence.** The carve depends on the kernel's
 `.rodata` (BTF and kallsyms) being resident in the captured guest memory; a partial
 or smeared acquisition can leave those regions incomplete. The plugin now validates
 that a candidate BTF blob's string section contains real type names, so it selects
 the true kernel BTF rather than a stray copy and reports honestly when the kernel
-image is not resident. The GPA reconstruction assumes the standard two-segment
-guest-RAM layout; unusual layouts would need cross-checking against hypervisor
-partition metadata.
+image is not resident. The GPA reconstruction assumes the standard guest-RAM
+layout (one segment, or two around the PCI hole); unusual layouts would need cross-checking against hypervisor
+partition metadata. Only the
+two-segment case was validated in September 2026; smaller guests rely on heuristics. Profile carving accepts only kernel banners containing
+`-WSL2`; VMs other than the WSL2 one are untested.
+
+**WSL2 — exported image.** A `.raw` written by `windows.wsl2extract` needs an ISF
+with canonical link-time addresses, which is what the carver produces by default.
+With runtime addresses, the built-in VMCOREINFO stacker applies the KASLR shift
+twice and the Linux plugins return no rows without reporting an error.
 
 **WSL1 — Linux semantics.** The suite recovers the reliable NT view of pico
 processes and verifies their binding to the compat layer, but it does **not**
 recover Linux-native semantics — the Linux PID, file-descriptor table, and
-virtual-filesystem state — because those live in lxcore's undocumented, build-
-specific structures. The NT parent is the launcher, not the Linux parent, so the NT
-process tree does not reflect Linux `fork` relationships.
+virtual-filesystem state — because those live in lxcore's undocumented,
+build-specific structures. This is a limit of the suite, not of memory forensics:
+Lewis et al. [8] recovered them for Windows 10 1703 and 1709. The NT parent is the
+launcher, not the Linux parent, so the NT process tree does not reflect Linux `fork`
+relationships.
 
 **Scope of validation.** Results were obtained on a Windows 11 host family and a
 single WSL2 guest kernel version, with planted markers. Broader validation across
@@ -492,16 +519,35 @@ The approach builds on established components rather than replacing them. Volati
 family that the WSL2 path ultimately drives. The dump-only symbol pipeline relies on
 the kernel's embedded BTF and kallsyms — the same information sources used by the
 Linux kernel itself and by profile generators such as the DWARF- and BTF-based
-converters — and uses an independent BTF-based extractor only as a validation
-oracle, never as a runtime dependency. The WSL1 analysis draws on the documented
+converters — and uses an independent extractor only as a validation oracle, never as
+a runtime dependency.
+
+**WSL1.** Lewis, Case, Ali-Gombe and Richard [8] published the reference study of
+WSL1 memory forensics in 2018, with Volatility 2 plugins (`picolist`, `picotree`,
+`picolsof`, `picobash` and others) for Windows 10 1703 and 1709. By reversing
+`lxcore.sys` they recovered Linux PIDs, parentage, environment variables and open
+files, which goes further than this suite does. The WSL1 plugins here are smaller in
+scope: a Volatility 3 implementation that needs only the public Windows symbols, with
+a `PicoContext` back-pointer check observed on Windows 11 build 26100. The analysis
+also draws on the documented
 notions of Windows minimal processes and pico processes (as described in the Windows
 internals literature) and on the observation that WSL1 is a system-call
-compatibility layer rather than a virtual machine. The WSL2 address-space insight —
-that the guest RAM is reachable through the `vmmem` process address space without
-reversing second-level translation — is consistent with public Hyper-V memory
-research. This report's specific contribution is the integration of these facts into
-a working, validated, dump-only toolchain for both WSL generations, together with an
-explicit account of what is and is not recoverable.
+compatibility layer rather than a virtual machine.
+
+**WSL2.** That the guest RAM is reachable through the `vmmem` process address space,
+without reversing second-level translation, is consistent with public Hyper-V memory
+research [7] and is not claimed as new. Boigner and Luh [9] studied the detection,
+acquisition and post-mortem analysis of WSL2 instances. MemProcFS [10] documents
+experimental support for WSL2 virtual machines, including from host memory dumps.
+`pakunoda` [11] already extracts a Linux ISF from a
+raw Linux memory image.
+
+This suite differs in how the pieces are combined: the guest is stacked in place, so
+the stock plugins are called normally and no guest image is written; the profile
+inputs are carved in-process through that same layer; and WSL1 is covered by the same
+suite. We know of no other Volatility 3 tool that combines these, but we have not
+made an exhaustive survey. The suite was developed independently in early September 2026; version 1.0 of
+this report is dated 2026-09-04.
 
 ---
 
@@ -514,17 +560,17 @@ WSL2, a guest-memory reconstruction that avoids hypervisor reversing and a symbo
 profile carved entirely from the image; for WSL1, a pico-process identification and
 enrichment capability built solely on native Windows structures. Both paths were
 validated against real acquisitions, recovering planted marker processes end-to-end
-and, for WSL2, producing a profile that makes the great majority of the standard
-Linux plugin family immediately usable — with no live access and no external kernel
+and, for WSL2, producing a profile that meets the static prerequisites of 31 of
+the 33 Linux plugins checked — with no live access and no external kernel
 package.
 
 Future work follows directly from the stated limits: completing the two outstanding
 WSL2 symbol/type cases, deriving `swapper_pg_dir` from page tables, broadening
-validation across Windows and guest-kernel versions and acquisition tools, and —
-the most substantial open problem — reverse-engineering the lxcore per-process
-structure to recover WSL1 Linux PIDs and file-descriptor state on a per-build basis.
-The research probe and preserved structure dumps provide the starting point for that
-last effort.
+validation across Windows and guest-kernel versions and acquisition tools,
+and — the most substantial task —
+re-establishing on current builds the lxcore offsets that give WSL1 Linux PIDs and
+file-descriptor state, following Lewis et al. [8]. The research probe and preserved
+structure dumps provide the starting point for that last effort.
 
 ---
 
@@ -555,12 +601,17 @@ the current upstream version.*
    `CONFIG_KALLSYMS_BASE_RELATIVE` address encoding.
 5. The Linux Kernel. *BPF Type Format (BTF)* documentation.
 6. The Volatility Foundation. *dwarf2json* — the reference ISF generator; and
-   BTF-based ISF generation (`btf2json`) used here for type extraction and, in an
-   independent extractor, as a validation oracle.
+   V. Obst, *btf2json*, <https://github.com/vobst/btf2json>, used here to assemble the
+   ISF.
 7. Public Hyper-V memory-internals research on utility-VM memory backing via the
-   `vmmem` process address space.
-
----
-
-*End of report. Figure placeholders (Figures 1–4) are intended for
-analyst-supplied diagrams.*
+   `vmmem` process address space, notably *Hyper-V memory internals. Guest OS memory
+   access* (2019),
+   <https://hvinternals.blogspot.com/2019/09/hyper-v-memory-internals-guest-os-memory-access.html>.
+8. N. Lewis, A. Case, A. Ali-Gombe, G. G. Richard III. *Memory forensics and the
+   Windows Subsystem for Linux*. Digital Investigation 26 (2018), S3–S11 (DFRWS USA
+   2018). <https://par.nsf.gov/servlets/purl/10074592>
+9. P. Boigner, R. Luh. *WSL2 Forensics: Detection, Analysis & Revirtualization*
+   (2022). <https://dl.acm.org/doi/fullHtml/10.1145/3538969.3544439>
+10. U. Frisk. *MemProcFS*, virtual machine support.
+    <https://github.com/ufrisk/MemProcFS/wiki/VM>
+11. *pakunoda*, Linux ISF extractor (Python package), used here as a validation oracle.

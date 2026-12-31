@@ -14,20 +14,23 @@ its **pico processes** (the "Linux processes").
 ```
   windows.wsl1        detection: lxcore/lxss drivers + pico processes + distros
   windows.wsl1pico    pico process tree (PicoContext != NULL)
+  windows.wsl1probe   research: raw PicoContext dumps
   ---------------------------------------------------------------------------
   standard Windows stack: EPROCESS / modules / registry      (Volatility)
   WindowsIntel32e -> FileLayer                               (Volatility)
   (no custom layer, no ISF to build)
 ```
 
-## How WSL1 is detected (3 independent signals)
+## How WSL1 is detected
 
-1. **Drivers** `lxcore.sys` / `lxss.sys` in `PsLoadedModuleList` (strong signal).
+1. **Drivers** `lxcore.sys` / `lxss.sys` in `PsLoadedModuleList` (WSL1 is
+   installed and loaded; this alone does not prove that a distro was running).
 2. **Pico processes**: `_EPROCESS.PicoContext != NULL`. Minimal system
    processes (Registry, MemCompression, ...) have a NULL `PicoContext`, so they
    are excluded naturally.
-3. **Registered WSL1 distros**: registry key `...\CurrentVersion\Lxss` filtered
-   on `Version == 1` (WSL2 distros have `Version == 2`).
+3. **Registered WSL1 distros**: registry key `...\CurrentVersion\Lxss`, for
+   distros whose `Flags` value has the VM_MODE bit (`0x8`) clear. The `Version` value
+   is the registration format and does not tell WSL1 from WSL2.
 
 ## Usage
 
@@ -45,28 +48,32 @@ vol -o out -p /path/to/wsl1-plugin/plugins -f host.raw windows.wsl1probe.WSL1Pro
 No `-s` (Linux symbols) is needed: the Windows ISF is enough and is fetched
 automatically from the PDB.
 
-Because a pico process **is** an `_EPROCESS`, the standard Windows plugins work
-on it as well, once `wsl1pico` has given you the PIDs:
+Because a pico process **is** an `_EPROCESS`, several standard Windows plugins
+work on it as well, once `wsl1pico` has given you the PIDs:
 
 ```bash
-vol -f host.raw windows.handles --pid <pico_PID>
+vol -f host.raw windows.vadinfo --pid <pico_PID>   # mapped ELF files, with rootfs paths
 vol -f host.raw windows.memmap  --pid <pico_PID>
-# windows.dlllist is ~empty (a pico process has no PEB and no ntdll): expected.
+# windows.dlllist, windows.cmdline and windows.handles return nothing useful:
+# a pico process has no PEB, and lxcore does not use the NT handle table.
 ```
 
 ## What the plugin sees (and does not see)
 
 - ✔ The full **NT view** of pico processes: PID/PPID/COMM, `PicoContext`, PEB
-  (NULL confirms a pico process), threads, timestamps, memory (VADs), NT handles.
+  (NULL confirms a pico process), threads, timestamps, memory (VADs, including
+  the paths of mapped ELF files).
 - ✘ The fine **Linux semantics** (Linux PID, Linux file-descriptor table, VFS
-  paths) live in **undocumented** `lxcore.sys` structures, out of scope for now
-  (see [WRITEUP.md](../WRITEUP.md) §8). This is the structural limit of WSL1 in
-  dead-box analysis.
+  paths) live in **undocumented** `lxcore.sys` structures and are not decoded
+  here. Lewis et al. (DFRWS 2018) recovered them for Windows 10 1703/1709 with
+  Volatility 2 plugins; the offsets have not been redone for current builds (see
+  [WRITEUP.md](../WRITEUP.md) §8 and §9).
 
 ## Example output
 
 Image: Windows 11 build 26100 with an **active WSL1 distro** and a planted
-`sleep 10000000` marker:
+`sleep 10000000` marker (September 2026). The `Created`, `Active` and `EPROCESS`
+columns are omitted here for width:
 
 ```
 $ vol -p wsl1-plugin/plugins -f dump_wsl1.raw windows.wsl1pico.WSL1Pico
@@ -84,7 +91,7 @@ PID    Parent (NT launcher)  COMM   PicoContext     PicoCtx->EPROC  PEB         
   the child pico `init 11396` is nested under it. Exited parents show `(?)`.
 - **`PicoCtx->EPROC = OK` (5/5)**: the lxcore back-pointer
   (`*(PicoContext+8) == EPROCESS`) is verified, which confirms the pico binding.
-  A forged entry would show `MISMATCH`.
+  A `MISMATCH` would deserve investigation.
 - ⚠️ The **NT parent is not the Linux parent**: NT re-parents pico processes to
   their *launcher* (hence `sleep` under `5868`, not under `bash`). The Linux tree
   lives in lxcore (undocumented).
@@ -103,8 +110,8 @@ build 26100:
   process: the provider / global state).
 
 The **Linux PID** sits behind further per-process pointers (multi-hop,
-build-dependent RE). It is not embedded as such, so it is **not displayed**: a
-forensic tool should not show guessed data.
+build-dependent RE). Its offsets are not established for this build, so it is
+**not displayed**: a forensic tool should not show guessed data.
 
 ## Layout
 
@@ -115,5 +122,6 @@ wsl1-plugin/
 │   ├── wsl1.py         # windows.wsl1.WSL1 — detection + helpers
 │   ├── wsl1pico.py     # windows.wsl1pico.WSL1Pico — pico process tree + back-pointer
 │   └── wsl1probe.py    # windows.wsl1probe.WSL1Probe — RE tool (PicoContext dumps)
+├── notes/              # research notes (French)
 └── README.md
 ```

@@ -7,7 +7,10 @@ itself**.
 
 WSL is a routine part of developer workstations and Windows CI/CD agents, yet it
 is a blind spot for memory forensics: a Windows image contains one or more Linux
-environments, and the standard Windows and Linux plugins cannot see them.
+environments. The stock Windows plugins list WSL1 processes without identifying
+them as Linux, and the stock Linux plugins cannot reach a WSL2 guest from a
+Windows image. Earlier work and other tools are credited in
+[WRITEUP.md](WRITEUP.md) section 9.
 
 | | WSL1 | WSL2 |
 |---|---|---|
@@ -28,9 +31,11 @@ WSL2 stack (built automatically by WSL2Stacker when a linux.* plugin runs)
 
 ## Requirements
 
-- Volatility 3 framework **2.28.2** or later (`pip install volatility3`)
-- Python 3.8+
-- WSL2 profile building only: [btf2json](https://github.com/vobst/btf2json) (Rust, MIT) and `bash`
+- Volatility 3 framework **2.28.2** (`pip install volatility3`): the version all
+  results were obtained with; other releases are untested
+- Python 3.8+ (the framework's own minimum)
+- WSL2 profile building only: [btf2json](https://github.com/vobst/btf2json)
+  (Rust, MIT) and `bash`
 
 ## Quick start
 
@@ -72,14 +77,12 @@ Memory images and generated ISF files are not versioned (size and sensitivity).
 ## Status
 
 - **WSL1** — validated end to end on a Windows 11 (build 26100) image with an
-  active WSL1 distro: 5 pico processes recovered, including a planted `sleep`
-  marker, with the lxcore back-pointer verified for each.
+  active WSL1 distro (September 2026): 5 pico processes recovered, including a
+  planted `sleep` marker, with the lxcore back-pointer verified for each.
 - **WSL2** — validated end to end on a Windows 11 image with an active WSL2
-  distro (kernel `6.6.87.2-microsoft-standard-WSL2`): 181 guest processes
-  recovered, ISF built from the image alone, 31/33 Linux plugins usable.
-- Known issue: analysing the standalone `.raw` produced by `windows.wsl2extract`
-  with a kallsyms-derived ISF fails symbol resolution; analyse through the host
-  image (the stacker handles KASLR) until this is fixed.
+  distro (kernel `6.6.87.2-microsoft-standard-WSL2`, September 2026): 181 guest
+  processes recovered, ISF built from the image alone. A static check of that ISF
+  finds the symbols and types needed by 31 of the 33 Linux plugins it covers.
 
 ## License
 

@@ -34,7 +34,7 @@ carver, `plugins/windows/kallsyms.py`) through the `WSL2Layer`, then
 
 ## Requirements
 
-- Volatility 3 framework 2.28.2 or later
+- Volatility 3 framework 2.28.2 (the tested version)
 - For the ISF step: `bash`, Python 3, and a `btf2json` binary
   (`cargo install --git https://github.com/vobst/btf2json`, or set `BTF2JSON`)
 
@@ -75,7 +75,7 @@ vol -p /path/to/wsl2-plugin/plugins -s symbols -f host.raw linux.lsof
 vol -o out -p /path/to/wsl2-plugin/plugins -f host.raw windows.wsl2extract.WSL2Extract
 ```
 
-### Several VMs (WSL, Docker Desktop, Hyper-V)
+### Several VMs
 
 By default the stacker targets `vmmemWSL`. To pick another VM, set an
 environment variable before running a `linux.*` plugin:
@@ -85,7 +85,13 @@ VOL_WSL2_VMID=<partition-GUID> vol ... linux.pstree   # GUID from windows.wsl2
 VOL_WSL2_PID=<vmmem PID>       vol ... linux.pstree
 ```
 
-The `windows.wsl2*` plugins take a `--pid` option instead.
+`windows.wsl2walk`, `windows.wsl2extract` and `windows.wsl2profile` take a `--pid`
+option instead. `windows.wsl2` lists every VM and needs no selector. Only the WSL2
+VM has been tested, and `windows.wsl2profile` accepts only kernel banners that
+contain `-WSL2`.
+
+`windows.wsl2profile --shifted` keeps runtime (KASLR-shifted) addresses in the
+`System.map`; the default is canonical link-time addresses.
 
 ## Helper tools
 
@@ -95,24 +101,29 @@ The `windows.wsl2*` plugins take a `--pid` option instead.
 | `tools/fix_isf_metadata.py` | Rewrites btf2json's metadata block into the Volatility 3 schema (stdlib only) |
 | `tools/carve_kallsyms.py` | Same kallsyms carver as the plugin, on an exported raw guest image |
 
-## Results
+## Results (September 2026)
 
 On a Windows 11 image with an active WSL2 distro (guest kernel
 `6.6.87.2-microsoft-standard-WSL2`) and a planted `sleep` marker:
 
-- `linux.pstree` recovers the full guest tree (181 processes, marker included);
-- the ISF is built from the image alone and is schema-valid;
-- 31 of 33 Volatility Linux plugins run on it (the two others depend on
-  `boottime` / `tk_core` values, see [WRITEUP.md](../WRITEUP.md)).
+- `linux.pslist` recovers 181 guest processes, marker included;
+- the ISF is built from the image alone, and its metadata passes the unmodified
+  Volatility 3 schema;
+- a static check (`pakunoda validate`) finds the symbols and types needed by 31 of
+  the 33 Linux plugins it covers. The others are `linux.kallsyms` (degraded) and
+  `linux.boottime` (broken), see [WRITEUP.md](../WRITEUP.md) §8. This checks
+  prerequisites; it does not mean that all 31 plugins were run.
 
 ## Known issues
 
-- Analysing the `.raw` exported by `windows.wsl2extract` with a
-  kallsyms-derived ISF currently fails symbol resolution (the built-in
-  VMCOREINFO stacker assumes an unrelocated ISF). Analyse through the host
-  image, where `WSL2Stacker` handles KASLR.
-- The GPA layout assumes the standard two segments (low RAM at 0, high RAM at
-  4 GiB). A warning is logged if a different number of guest-RAM VADs is found.
+- A standalone `.raw` from `windows.wsl2extract` needs an ISF with canonical
+  addresses (the default). With runtime addresses (`--shifted`, or a live
+  `/proc/kallsyms`), Volatility applies the KASLR shift twice and `linux.*` plugins
+  return no rows without any error.
+- An interrupted export is named `*.partial.raw`: it may not contain the kernel.
+- The GPA layout assumes the standard one or two segments (low RAM at 0, high RAM
+  at 4 GiB). A warning is logged for any other layout. Only the two-segment layout
+  was validated in September 2026; smaller guests rely on heuristics.
 
 ## Layout
 
@@ -128,6 +139,7 @@ wsl2-plugin/
 │   │   ├── wsl2profile.py  # windows.wsl2profile — banner + BTF + System.map carving
 │   │   └── kallsyms.py     # dependency-free kallsyms carver core
 │   └── linux/__init__.py   # same snippet, for future linux.* plugins
+├── notes/                  # research notes (French)
 ├── symbols/                # kernel banner/release of the reference image (ISF not versioned)
 └── tools/                  # make-isf.sh, fix_isf_metadata.py, carve_kallsyms.py
 ```
