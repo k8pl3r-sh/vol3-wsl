@@ -31,10 +31,10 @@ def encode(name):
     return bytes([len(out) & 0x7F | 0x80, len(out) >> 7]) + out
 
 
-def build_image(n_syms=N_SYMS):
+def build_image(n_syms=N_SYMS, percpu=True):
     """Return (image, expected {name: (type, runtime VA)}, table offsets)."""
-    symbols = [
-        (b"A", b"percpu_abs", 0x1000),
+    symbols = [(b"A", b"percpu_abs", 0x1000)] if percpu else []
+    symbols += [
         (b"T", b"_text", RBASE),
         (b"T", b"_stext", RBASE),
         (b"t", b"qaa_compressed", RBASE + 0x40),
@@ -73,8 +73,10 @@ def build_image(n_syms=N_SYMS):
     img += struct.pack("<256H", *index)
     where["kallsyms_offsets"] = len(img)
     for _kind, _name, addr in symbols:
-        # ABSOLUTE_PERCPU: positive = absolute, negative = relative_base - 1 - offset.
-        img += struct.pack("<i", addr if addr < RBASE else RBASE - 1 - addr)
+        if percpu:  # positive = absolute, negative = relative_base - 1 - offset
+            img += struct.pack("<i", addr if addr < RBASE else RBASE - 1 - addr)
+        else:  # recent kernels: unsigned offset from relative_base
+            img += struct.pack("<I", addr - RBASE)
     align(img, 8)
     where["kallsyms_relative_base"] = len(img)
     img += struct.pack("<Q", RBASE)
@@ -84,9 +86,13 @@ def build_image(n_syms=N_SYMS):
 
 
 # An odd num_syms leaves 4 bytes of padding before kallsyms_relative_base.
-@pytest.fixture(scope="module", params=[N_SYMS, N_SYMS + 1], ids=["even", "odd"])
+@pytest.fixture(
+    scope="module",
+    params=[(N_SYMS, True), (N_SYMS + 1, True), (N_SYMS, False), (N_SYMS + 1, False)],
+    ids=["percpu-even", "percpu-odd", "unsigned-even", "unsigned-odd"],
+)
 def image(request):
-    return build_image(request.param)
+    return build_image(*request.param)
 
 
 def test_carve_runtime_addresses(image):
@@ -107,7 +113,8 @@ def test_carve_deshifts_kernel_symbols_only(image):
     assert info["slide"] == SLIDE
     assert got[b"_text"] == kallsyms.CANON_TEXT
     assert got[b"init_task"] == expected[b"init_task"][1] - SLIDE
-    assert got[b"percpu_abs"] == 0x1000
+    if b"percpu_abs" in expected:
+        assert got[b"percpu_abs"] == 0x1000
     addrs = [addr for _entry, addr in records]
     assert addrs == sorted(addrs)
 

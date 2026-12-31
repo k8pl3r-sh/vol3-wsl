@@ -7,11 +7,14 @@ bytes-like buffer: an ``mmap`` of a raw guest image (the ``tools/carve_kallsyms.
 CLI) *or* a slice read from a ``WSL2Layer`` (the ``windows.wsl2profile`` plugin).
 
 All offsets passed around are **buffer-relative**; decoded addresses are kernel
-VAs (canonical when ``deshift=True``, else runtime/KASLR-shifted). The layout is
-CONFIG_KALLSYMS_BASE_RELATIVE + ABSOLUTE_PERCPU (the x86-64 default), modern order:
+VAs (canonical when ``deshift=True``, else runtime/KASLR-shifted). The tables are
+base-relative, in the modern order:
 
     num_syms | names | markers | [seqs] | token_table | token_index |
-    offsets[num_syms] (s32) | relative_base (u64)
+    offsets[num_syms] (32-bit) | relative_base (u64)
+
+Two encodings of ``offsets`` exist on x86-64 (see ``_symbol_addresses``): signed with
+absolute per-CPU symbols (e.g. 5.15, 6.6), and plain unsigned (seen on 6.18).
 """
 import struct
 
@@ -160,6 +163,20 @@ def _relative_base_off(offsets_off, num_syms):
     return offsets_off + ((4 * num_syms + 7) & ~7)
 
 
+def _symbol_addresses(mm, offsets_off, num_syms, rbase):
+    """Decode kallsyms_offsets into runtime addresses.
+
+    With absolute per-CPU symbols, an offset >= 0 is an absolute value and a kernel
+    address is stored as ``relative_base - 1 - offset``, so all kernel symbols are
+    negative. Without any negative entry, the table is the plain unsigned form,
+    ``relative_base + offset``.
+    """
+    offsets = struct.unpack_from(f"<{num_syms}i", mm, offsets_off)
+    if min(offsets) >= 0:
+        return [rbase + o for o in offsets]
+    return [o if o >= 0 else rbase - 1 - o for o in offsets]
+
+
 def find_symbol_tables(mm, ti_off, tokens):
     """Locate offsets[]/relative_base/num_syms/names for a base-relative kernel.
 
@@ -241,14 +258,8 @@ def carve_image(mm, deshift=True):
         return None
     entries, names_end = res
 
-    # kallsyms_offsets sits right after token_index; decode addresses
-    # (CONFIG_KALLSYMS_BASE_RELATIVE + ABSOLUTE_PERCPU, the x86-64 default).
-    offsets = struct.unpack_from(f"<{num_syms}i", mm, offsets_off)
-
-    def addr(o):
-        return o if o >= 0 else (rbase - 1 - o)
-
-    records = [(e, addr(o)) for e, o in zip(entries, offsets)]
+    # kallsyms_offsets sits right after token_index.
+    records = list(zip(entries, _symbol_addresses(mm, offsets_off, num_syms, rbase)))
     m = {n: (t, a) for (t, n), a in records}
     # validate: init_task must exist with a sane (runtime) kernel address.
     it = m.get(b"init_task")
