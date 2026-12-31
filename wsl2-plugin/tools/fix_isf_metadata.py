@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Donated under Volatility Foundation, Inc. Individual Contributor Licensing Agreement
 """Normalize a btf2json ISF's metadata to a Volatility-3-schema-valid shape.
 
 btf2json (v0.1) emits a ``metadata`` block that the Volatility 3 ISF schema

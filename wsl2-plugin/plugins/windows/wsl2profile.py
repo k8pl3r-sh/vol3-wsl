@@ -1,5 +1,6 @@
 # vol3-wsl project — extract btf2json inputs from a WSL2 guest, in-process.
 # SPDX-License-Identifier: MIT
+# Donated under Volatility Foundation, Inc. Individual Contributor Licensing Agreement
 """windows.wsl2profile — carve **all** ISF inputs from the WSL2 guest, in-process.
 
 Reads through the ``WSL2Layer`` (guest GPA space) **in memory** — no 17 GB export,

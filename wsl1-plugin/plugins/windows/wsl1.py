@@ -1,5 +1,6 @@
 # vol3-wsl / wsl1-plugin — Detection of the WSL1 (pico process) subsystem.
 # SPDX-License-Identifier: MIT
+# Donated under Volatility Foundation, Inc. Individual Contributor Licensing Agreement
 """windows.wsl1 — Detect the WSL1 footprint in a Windows memory image.
 
 WSL1 is **not** a VM (unlike WSL2). It is a **compatibility layer**: the

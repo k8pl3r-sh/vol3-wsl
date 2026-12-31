@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Donated under Volatility Foundation, Inc. Individual Contributor Licensing Agreement
 """carve_kallsyms.py — reconstruct a System.map from a raw x86-64 Linux memory image.
 
 Pure Python, no external dependency. Thin CLI over the shared carver core in

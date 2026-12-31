@@ -1,5 +1,6 @@
 # vol3-wsl / wsl1-plugin — Research/RE tool for the lxcore PicoContext structure.
 # SPDX-License-Identifier: MIT
+# Donated under Volatility Foundation, Inc. Individual Contributor Licensing Agreement
 """windows.wsl1probe — **research tool** (not for routine triage): dump the raw
 lxcore ``PicoContext`` region of each pico process for offline reverse-engineering,
 and report the recovered structure invariants.

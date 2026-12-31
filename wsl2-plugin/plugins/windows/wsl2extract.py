@@ -1,5 +1,6 @@
 # vol3-wsl project — extract the WSL2 guest RAM into a standalone Linux .raw.
 # SPDX-License-Identifier: MIT
+# Donated under Volatility Foundation, Inc. Individual Contributor Licensing Agreement
 """windows.wsl2extract — write the WSL2 guest physical memory to a new .raw file.
 
 Produces a standalone **raw Linux memory image** (file offset == guest physical

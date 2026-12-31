@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
+# Donated under Volatility Foundation, Inc. Individual Contributor Licensing Agreement
 # Assemble a Volatility 3 ISF from the 3 artefacts carved by
 # `windows.wsl2profile` (BTF + banner + System.map): run btf2json, then
 # normalise the metadata (btf2json v0.1 emits fields outside the vol3 schema).

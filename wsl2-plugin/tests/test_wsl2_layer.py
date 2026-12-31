@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MIT
+# Donated under Volatility Foundation, Inc. Individual Contributor Licensing Agreement
 """wsl2_layer: segment derivation and VM selection on fake kernel objects."""
 
 from types import SimpleNamespace

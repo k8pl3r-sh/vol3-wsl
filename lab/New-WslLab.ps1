@@ -1,5 +1,6 @@
 #Requires -RunAsAdministrator
 # SPDX-License-Identifier: MIT
+# Donated under Volatility Foundation, Inc. Individual Contributor Licensing Agreement
 <#
 .SYNOPSIS
     Build a disposable Hyper-V VM (Windows 11, 4 GB, nested virtualization, no

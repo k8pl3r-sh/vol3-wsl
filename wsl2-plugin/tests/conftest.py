@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MIT
+# Donated under Volatility Foundation, Inc. Individual Contributor Licensing Agreement
 """Make the out-of-tree plugins importable, the same way ``vol -p`` does."""
 
 import sys

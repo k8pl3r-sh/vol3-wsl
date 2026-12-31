@@ -1,3 +1,4 @@
+# Donated under Volatility Foundation, Inc. Individual Contributor Licensing Agreement
 """Custom out-of-tree Windows plugins (vol3-wsl project).
 
 REQUIRED override snippet (see Volatility3 docs, shipped plugins/windows/__init__.py):

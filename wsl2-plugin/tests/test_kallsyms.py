@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MIT
+# Donated under Volatility Foundation, Inc. Individual Contributor Licensing Agreement
 """kallsyms carver on a synthetic image built here from the documented layout."""
 
 import random

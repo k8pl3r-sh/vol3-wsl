@@ -1,5 +1,6 @@
 # vol3-wsl / wsl1-plugin — Enumerate WSL1 pico processes (the Linux processes).
 # SPDX-License-Identifier: MIT
+# Donated under Volatility Foundation, Inc. Individual Contributor Licensing Agreement
 """windows.wsl1pico — List the WSL1 **pico processes** (the Linux processes).
 
 A pico process is a *minimal* NT process (``_EPROCESS`` with a non-NULL

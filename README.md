@@ -101,3 +101,5 @@ Earlier images, **September 2026**:
 
 MIT — see [LICENSE](LICENSE). btf2json is a separate project under its own MIT
 license and is not redistributed here.
+
+Donated under Volatility Foundation, Inc. Individual Contributor Licensing Agreement.

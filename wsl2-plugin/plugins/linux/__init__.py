@@ -1,3 +1,4 @@
+# Donated under Volatility Foundation, Inc. Individual Contributor Licensing Agreement
 """Custom out-of-tree Linux plugins (vol3-wsl project).
 
 Same REQUIRED override snippet as the windows subpackage: extends this

@@ -1,5 +1,6 @@
 # vol3-wsl project — shared, dependency-free kallsyms carver core.
 # SPDX-License-Identifier: MIT
+# Donated under Volatility Foundation, Inc. Individual Contributor Licensing Agreement
 """kallsyms carver core — reconstruct a System.map from an x86-64 Linux image.
 
 Pure Python (only ``struct``); **no Volatility import**, so it works on any

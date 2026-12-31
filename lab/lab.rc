@@ -1,3 +1,4 @@
+# Donated under Volatility Foundation, Inc. Individual Contributor Licensing Agreement
 # Known bash history and marker process for the lab memory image.
 set -o history
 # Without this, entries added from an rc file get no '#' timestamp prefix, which

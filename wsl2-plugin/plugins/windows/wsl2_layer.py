@@ -1,5 +1,6 @@
 # vol3-wsl project — Phase 1: translation layer
 # SPDX-License-Identifier: MIT
+# Donated under Volatility Foundation, Inc. Individual Contributor Licensing Agreement
 """WSL2Layer — guest-physical (GPA) address space of a WSL2 utility VM.
 
 Empirically (see WRITEUP.md §4.2), the WSL2 guest RAM is a large

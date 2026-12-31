@@ -1,5 +1,6 @@
 # vol3-wsl project — Phase 1: translation layer validation
 # SPDX-License-Identifier: MIT
+# Donated under Volatility Foundation, Inc. Individual Contributor Licensing Agreement
 """windows.wsl2walk — validate the WSL2 translation layer from guest memory.
 
 Builds the ``WSL2Layer`` (GPA space of the WSL2 utility VM) and scans it for a

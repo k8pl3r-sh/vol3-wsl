@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MIT
+# Donated under Volatility Foundation, Inc. Individual Contributor Licensing Agreement
 # Runs INSIDE the disposable lab VM, in the interactive session (WSL needs one).
 # Installs WSL offline, imports the same Ubuntu rootfs as a WSL2 and a WSL1
 # distro, then leaves one interactive bash and one `sleep` marker alive in each.

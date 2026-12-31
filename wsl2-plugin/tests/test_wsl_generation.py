@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MIT
+# Donated under Volatility Foundation, Inc. Individual Contributor Licensing Agreement
 """Registered distros: WSL1/WSL2 discrimination and user hive discovery."""
 
 from types import SimpleNamespace

@@ -1,5 +1,6 @@
 # vol3-wsl project — Phase 0: detection
 # SPDX-License-Identifier: MIT
+# Donated under Volatility Foundation, Inc. Individual Contributor Licensing Agreement
 """windows.wsl2 — Detect WSL2/Hyper-V utility VMs *and* the WSL distros in them.
 
 Phase 0 of the vol3-wsl project. Host Windows symbols only — no Linux ISF.
