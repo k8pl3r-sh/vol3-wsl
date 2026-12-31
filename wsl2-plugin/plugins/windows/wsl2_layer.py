@@ -38,10 +38,17 @@ from volatility3.plugins.windows import cmdline, pslist
 
 vollog = logging.getLogger(__name__)
 
-# Guest RAM VADs dwarf everything else in vmmem; anything this big is guest RAM.
+# A committed vmmem VAD this big is always taken as guest RAM.
 _MIN_GUEST_SEGMENT = 0x4000_0000  # 1 GiB
+# Smaller committed VADs are considered only when fewer than two big ones exist
+# (small guest, or small high segment). The floor is a heuristic noise cut-off,
+# not a documented Hyper-V value.
+_MIN_SMALL_SEGMENT = 0x400_0000  # 64 MiB
 # Standard PC guest-physical layout: low RAM at GPA 0, high RAM above the 4G hole.
 _HIGH_RAM_GPA_BASE = 0x1_0000_0000
+# Low RAM shorter than this did not reach the PCI hole, so nothing was pushed above
+# 4 GiB. Heuristic: the split guests measured so far all have low RAM up to 0xF8000000.
+_MIN_LOW_RAM_BEFORE_HOLE = 0xC000_0000  # 3 GiB
 
 _GUID_RE = re.compile(
     r"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
@@ -108,21 +115,26 @@ def find_vmmem_process(
 
     Priority: explicit ``pid`` > explicit ``vm_id`` (Hyper-V partition GUID) >
     ``vmmemWSL`` (the WSL2 utility VM) > any ``vmmem`` process. Returns None if an
-    explicit selector (pid/vm_id) is given but matches nothing.
+    explicit selector (pid/vm_id) is given but matches nothing. Without a pid,
+    exited processes are ignored: one can stay listed after a VM restart, but its
+    address space, hence the guest RAM mapping, is gone.
     """
     kernel = context.modules[kernel_module_name]
-    by_pid = _procs_by_pid(context, kernel_module_name) if vm_id else None
+    by_pid = _procs_by_pid(context, kernel_module_name) if vm_id is not None else None
     wsl = fallback = None
     for proc in pslist.PsList.list_processes(context, kernel_module_name):
         try:
             name = utility.array_to_string(proc.ImageFileName)
+            is_vmmem = name.lower().startswith("vmmem")
+            if pid is not None:
+                if int(proc.UniqueProcessId) == pid:
+                    if not is_vmmem:
+                        vollog.warning(f"PID {pid} is '{name}', not a vmmem process.")
+                    return proc
+                continue
+            if not is_vmmem or int(proc.ExitTime.QuadPart) != 0:
+                continue
         except exceptions.InvalidAddressException:
-            continue
-        if pid is not None:
-            if int(proc.UniqueProcessId) == pid:
-                return proc
-            continue
-        if not name.lower().startswith("vmmem"):
             continue
         if vm_id is not None:
             guid = _partition_guid(context, kernel.symbol_table_name, proc, by_pid)
@@ -138,6 +150,36 @@ def find_vmmem_process(
     return wsl or fallback
 
 
+def _select_ram_vads(vads: List[Tuple[int, int]]) -> List[Tuple[int, int]]:
+    """Pick the guest-RAM VADs among committed [(va_start, length)], sorted by VA.
+
+    Two or more VADs of at least 1 GiB are taken as they are (validated layout).
+    Otherwise start from the largest VAD and add only smaller ones that directly
+    follow it: in the guests measured so far the high segment starts where the low one
+    ends. That adjacency is an observation, not a documented guarantee, so skipped
+    VADs are reported. Never extend downwards: a wrong VAD in front would shift every
+    guest-physical address, a wrong one behind only adds an unused range.
+    """
+    big = sorted(v for v in vads if v[1] >= _MIN_GUEST_SEGMENT)
+    if len(big) >= 2 or not vads:
+        return big
+
+    seed = max(vads, key=lambda v: v[1])
+    chosen = [seed]
+    rest = sorted(v for v in vads if v != seed)
+    for va, length in rest:
+        if va == chosen[-1][0] + chosen[-1][1]:
+            chosen.append((va, length))
+
+    skipped = [v for v in rest if v not in chosen]
+    if skipped:
+        vollog.warning(
+            "Ignored committed vmmem VADs that do not follow the main guest-RAM VAD: "
+            + ", ".join(f"{va:#x} ({length >> 20} MiB)" for va, length in skipped)
+        )
+    return chosen
+
+
 def guest_segments_from_vads(
     proc,
 ) -> Tuple[List[Tuple[int, int, int]], List[Tuple[int, int]]]:
@@ -145,7 +187,7 @@ def guest_segments_from_vads(
 
     Returns (segments, raw_vads) where raw_vads is [(va_start, length)] sorted by VA.
     """
-    big: List[Tuple[int, int]] = []
+    committed: List[Tuple[int, int]] = []
     for vad in proc.get_vad_root().traverse():
         try:
             start = int(vad.get_start())
@@ -153,7 +195,7 @@ def guest_segments_from_vads(
         except Exception:  # noqa: BLE001 - smeared vad
             continue
         length = end - start + 1
-        if length < _MIN_GUEST_SEGMENT:
+        if length < _MIN_SMALL_SEGMENT:
             continue
         # Guest RAM is committed & backed; the giant PAGE_NOACCESS reservation
         # (commit == 0) must be excluded — it is not guest memory.
@@ -162,29 +204,38 @@ def guest_segments_from_vads(
         except Exception:  # noqa: BLE001
             commit = 0
         if commit <= 0:
+            vollog.debug(f"Skipping uncommitted VAD {start:#x} ({length >> 20} MiB)")
             continue
-        big.append((start, length))
-    big.sort()  # by VA
+        committed.append((start, length))
+    ram = _select_ram_vads(committed)
+
+    # A VAD longer than 4 GiB cannot be the low segment, whatever the VA order.
+    if len(ram) == 2 and ram[0][1] > _HIGH_RAM_GPA_BASE >= ram[1][1]:
+        ram.reverse()
 
     segments: List[Tuple[int, int, int]] = []
-    for idx, (va, length) in enumerate(big):
+    for idx, (va, length) in enumerate(ram):
         # Standard PC guest-physical layout: first (lowest-VA) window = low RAM
         # at GPA 0; second = high RAM at 4 GiB (above the PCI hole).
-        if idx == 0:
-            gpa = 0
-        elif idx == 1:
-            gpa = _HIGH_RAM_GPA_BASE
-        else:
-            prev_gpa, _, prev_len = segments[-1]
-            gpa = prev_gpa + prev_len
+        gpa = segments[-1][0] + segments[-1][2] if segments else 0
+        if idx == 1 and (
+            ram[0][1] >= _MIN_LOW_RAM_BEFORE_HOLE or length >= _MIN_GUEST_SEGMENT
+        ):
+            gpa = max(gpa, _HIGH_RAM_GPA_BASE)
         segments.append((gpa, va, length))
 
-    if len(big) != 2:
+    # One segment (guest that fits below the PCI hole) and low/high are the expected
+    # layouts; anything else is a guess worth flagging.
+    if (
+        len(segments) > 2
+        or (len(segments) == 2 and segments[1][0] != _HIGH_RAM_GPA_BASE)
+        or (len(segments) == 1 and segments[0][2] > _HIGH_RAM_GPA_BASE)
+    ):
         vollog.warning(
-            f"Expected 2 guest-RAM segments (low/high), found {len(big)}; "
-            "GPA layout may be approximate — cross-check with VID GPAR later."
+            "Unexpected guest-RAM layout, GPA mapping may be approximate: "
+            + ", ".join(f"GPA {g:#x} ({n >> 20} MiB)" for g, _, n in segments)
         )
-    return segments, big
+    return segments, sorted(ram)
 
 
 def _partition_guid(
@@ -194,14 +245,13 @@ def _partition_guid(
     by_pid: Dict[int, object],
 ) -> Optional[str]:
     """Recover the Hyper-V partition GUID from the parent vmwp.exe cmdline."""
-    parent = by_pid.get(int(proc.InheritedFromUniqueProcessId))
-    if parent is None:
-        return None
     try:
+        parent = by_pid.get(int(proc.InheritedFromUniqueProcessId))
+        if parent is None:
+            return None
         cl = cmdline.CmdLine.get_cmdline(context, kernel_table_name, parent) or ""
-    except exceptions.InvalidAddressException:
-        return ""
-    except Exception:  # noqa: BLE001
+    except Exception as excp:  # noqa: BLE001 - best effort, e.g. paged-out PEB
+        vollog.debug(f"Partition GUID not recovered: {excp}")
         return None
     m = _GUID_RE.search(cl)
     return m.group(1).lower() if m else None
@@ -236,12 +286,7 @@ def build_wsl2_layer(
         return None
 
     # deterministic name from the partition GUID (falls back to a free name)
-    by_pid = {}
-    for p in pslist.PsList.list_processes(context, kernel_module_name):
-        try:
-            by_pid[int(p.UniqueProcessId)] = p
-        except exceptions.InvalidAddressException:
-            continue
+    by_pid = _procs_by_pid(context, kernel_module_name)
     guid = _partition_guid(context, kernel.symbol_table_name, proc, by_pid)
     layer_name = f"wsl2_{guid[:8]}" if guid else context.layers.free_layer_name("wsl2")
     if layer_name in context.layers:
@@ -406,4 +451,6 @@ class WSL2Stacker(automagic_interface.StackerLayerInterface):
             "WSL2Stacker: could not build LinuxIntel via find_aslr; returning the raw "
             "guest layer (a built-in linux stacker will try, results may be degraded)."
         )
+        # The framework registers whatever we return and rejects duplicate names.
+        context.layers.del_layer(wsl2_layer.name)
         return wsl2_layer

@@ -11,6 +11,9 @@
 #                    Fallback only, from a live guest:
 #                      wsl -u root -- sh -c 'cat /proc/kallsyms' \
 #                        | awk '{print $1,$2,$3}' > System.map
+#                    Those are runtime (KASLR) addresses: usable through the host
+#                    image (WSL2Stacker) only. On an exported raw image, Volatility
+#                    applies the shift twice and linux.* silently returns no rows.
 #
 # Requires btf2json (https://github.com/vobst/btf2json, MIT): set BTF2JSON to the
 # binary, or put `btf2json` on PATH.

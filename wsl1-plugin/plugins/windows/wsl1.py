@@ -18,7 +18,7 @@ Volatility loads automatically (via the kernel PDB). Three independent signals:
    Minimal system processes (Registry, MemCompression, System) are *not* pico:
    they have a NULL ``PicoContext``, so this cleanly isolates WSL1.
 3. **Registered WSL1 distros** — the ``…\\CurrentVersion\\Lxss`` registry key,
-   filtered to ``Version == 1`` (WSL2 distros carry ``Version == 2``).
+   filtered on the VM_MODE bit of ``Flags`` (clear for WSL1, set for WSL2).
 
 The helpers here (``find_lxss_drivers``, ``list_pico_processes``) are reused by
 ``windows.wsl1pico``.
@@ -35,7 +35,6 @@ from typing import Dict, Iterator, Tuple
 from volatility3.framework import exceptions, interfaces, renderers
 from volatility3.framework.configuration import requirements
 from volatility3.framework.layers import registry as registry_layer
-from volatility3.framework.renderers import format_hints
 from volatility3.plugins.windows import modules, pslist
 from volatility3.plugins.windows.registry import hivelist
 
@@ -46,6 +45,21 @@ _LXSS_DRIVERS = ("lxcore.sys", "lxss.sys")
 
 # Registry key (relative to a user hive root) holding registered WSL distros.
 _LXSS_KEY = "Software\\Microsoft\\Windows\\CurrentVersion\\Lxss"
+
+# LXSS_DISTRO_FLAGS_VM_MODE in Microsoft's WSL sources (wslservice.idl).
+_LXSS_FLAG_VM_MODE = 0x8
+
+
+def wsl_generation(distro: Dict) -> int:
+    """Return 1 or 2 for a registered distro.
+
+    The generation is the VM_MODE bit of ``Flags``. The ``Version`` value is the
+    registration format, not the generation: WSL1 distros carry ``Version == 2``
+    too. An absent ``Flags`` means the WSL defaults, which do not set VM_MODE.
+    """
+    flags = distro.get("Flags")
+    return 2 if isinstance(flags, int) and flags & _LXSS_FLAG_VM_MODE else 1
+
 
 _GUID_RE = re.compile(
     r"\{?([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
@@ -120,7 +134,7 @@ def list_wsl_distros(
 ) -> Iterator[Dict]:
     """Yield a dict per registered WSL distro found in any user hive's Lxss key.
 
-    Includes every distro (WSL1 *and* WSL2); the caller filters on ``Version``.
+    Includes every distro (WSL1 *and* WSL2); the caller filters with ``wsl_generation``.
     """
     seen: set = set()
     for hive in hivelist.HiveList.list_hives(
@@ -240,15 +254,15 @@ class WSL1(interfaces.plugins.PluginInterface):
             yield (0, ("Pico processes", "Linux processes (pico)", "0 found",
                        "no EPROCESS with a non-NULL PicoContext"))
 
-        # 3) Registered WSL1 distros (Version == 1) from the registry.
+        # 3) Registered WSL1 distros (VM_MODE flag clear) from the registry.
         try:
             distros = list(list_wsl_distros(self.context, self.config_path, kname))
         except Exception as excp:  # noqa: BLE001
             vollog.debug(f"distro enumeration failed: {excp}")
             distros = []
         for d in distros:
-            if d.get("Version") != 1:
-                continue  # Version 2 -> WSL2, handled by the wsl2-plugin
+            if wsl_generation(d) != 1:
+                continue  # WSL2, handled by the wsl2-plugin
             found = True
             yield (0, (str(d.get("DistributionName") or d["guid"]),
                        "WSL1 distro (registered)", d["guid"],
@@ -257,7 +271,7 @@ class WSL1(interfaces.plugins.PluginInterface):
         if not found:
             vollog.info(
                 "No WSL1 footprint: no lxcore/lxss driver, no pico process, no "
-                "Version==1 Lxss distro. This image likely never ran WSL1."
+                "registered WSL1 distro. This image likely never ran WSL1."
             )
 
     def run(self):

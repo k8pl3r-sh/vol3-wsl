@@ -29,7 +29,7 @@ Usage::
 
 import logging
 import re
-from typing import Dict, Iterator, List, Optional, Tuple
+from typing import Dict, Iterator, Optional, Tuple
 
 from volatility3.framework import exceptions, interfaces, renderers
 from volatility3.framework.configuration import requirements
@@ -51,6 +51,21 @@ _VM_ID_RE = re.compile(r"--vm-id\s*\{?([0-9a-fA-F-]{36})\}?", re.IGNORECASE)
 
 # Registry key (relative to a user hive root) holding registered WSL distros.
 _LXSS_KEY = "Software\\Microsoft\\Windows\\CurrentVersion\\Lxss"
+
+# LXSS_DISTRO_FLAGS_VM_MODE in Microsoft's WSL sources (wslservice.idl).
+_LXSS_FLAG_VM_MODE = 0x8
+
+
+def wsl_generation(distro: Dict) -> int:
+    """Return 1 or 2 for a registered distro.
+
+    The generation is the VM_MODE bit of ``Flags``. The ``Version`` value is the
+    registration format, not the generation: WSL1 distros carry ``Version == 2``
+    too. An absent ``Flags`` means the WSL defaults, which do not set VM_MODE.
+    """
+    flags = distro.get("Flags")
+    return 2 if isinstance(flags, int) and flags & _LXSS_FLAG_VM_MODE else 1
+
 
 # Host-side control-plane processes whose command lines carry VM/distro GUIDs.
 _PLUMBING = {"wslhost.exe", "wslrelay.exe", "vmwp.exe"}
@@ -92,7 +107,9 @@ class WSL2(interfaces.plugins.PluginInterface):
         vm_name = vmmem_name[len("vmmem"):] or "(default)"
         if low.startswith("vmmemwsl"):
             return vm_name, "WSL2"
-        if "cmzygote" in low or "docker" in low:
+        if "cmzygote" in low:
+            return vm_name, "Container VM (HCS)"
+        if "docker" in low:
             return vm_name, "Docker (WSL2/HCS)"
         return vm_name, "Hyper-V VM"
 
@@ -281,8 +298,8 @@ class WSL2(interfaces.plugins.PluginInterface):
                     attached.add(dguid)
                     d = distro_by_guid.get(dguid, {"guid": dguid})
                     dname = d.get("DistributionName") or dguid
-                    ver = d.get("Version")
-                    kind = f"WSL{ver} distro" if ver else "WSL distro"
+                    # Mapped to a running VM: WSL2, whatever the registry says.
+                    kind = "WSL2 distro"
                     yield (
                         1,
                         (
@@ -300,8 +317,7 @@ class WSL2(interfaces.plugins.PluginInterface):
         for d in distros:
             if d["guid"] in attached:
                 continue
-            ver = d.get("Version")
-            kind = f"WSL{ver} distro" if ver else "WSL distro"
+            kind = f"WSL{wsl_generation(d)} distro"
             running = d["guid"] in distro_to_vm
             yield (
                 0,

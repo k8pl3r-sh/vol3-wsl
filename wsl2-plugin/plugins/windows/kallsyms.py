@@ -154,11 +154,17 @@ def decode_names(mm, names_start, num_syms, tokens):
     return entries, pos
 
 
+def _relative_base_off(offsets_off, num_syms):
+    """Offset of kallsyms_relative_base: every kallsyms label is 8-aligned, so an
+    odd num_syms leaves 4 bytes of padding after the s32 offsets array."""
+    return offsets_off + ((4 * num_syms + 7) & ~7)
+
+
 def find_symbol_tables(mm, ti_off, tokens):
     """Locate offsets[]/relative_base/num_syms/names for a base-relative kernel.
 
     ``kallsyms_offsets`` starts right after ``token_index`` (always 256 u16
-    entries = 512 bytes), and ``relative_base`` is the u64 right after the offset
+    entries = 512 bytes), and ``relative_base`` is the 8-aligned u64 after the offset
     array. ``kallsyms_num_syms`` sits just before ``kallsyms_names``; the
     ``linux_banner`` string is placed right before num_syms, so we anchor on it
     and confirm each candidate structurally via relative_base.
@@ -182,15 +188,20 @@ def find_symbol_tables(mm, ti_off, tokens):
         if z < 0:
             continue
         # num_syms is the next value past the NUL (4- or 8-byte aligned); names
-        # follow it immediately (as a u32 slot or an 8-byte slot).
-        for slot in ((z + 1 + 3) & ~3, (z + 1 + 7) & ~7):
+        # follow it immediately (as a u32 slot or an 8-byte slot). Align relative
+        # to token_index (8-aligned in the kernel), since the buffer base is not
+        # necessarily aligned.
+        for align in (4, 8):
+            slot = z + 1 + (ti_off - z - 1) % align
+            if slot + 4 > len(mm):
+                continue
             n = struct.unpack_from("<I", mm, slot)[0]
             if 20000 <= n <= 4000000:
                 for names_start in (slot + 4, slot + 8):
                     cands.append((n, names_start, slot, b))
 
     for num_syms, names_start, num_syms_off, banner_off in cands:
-        rbase_off = offsets_off + 4 * num_syms
+        rbase_off = _relative_base_off(offsets_off, num_syms)
         if rbase_off + 8 > len(mm):
             continue
         # relative_base must be a kernel pointer sitting right after offsets[].
@@ -264,11 +275,13 @@ def carve_image(mm, deshift=True):
             b"kallsyms_token_table": tt_start + delta,
             b"kallsyms_token_index": ti_off + delta,
             b"kallsyms_offsets": offsets_off + delta,
-            b"kallsyms_relative_base": offsets_off + 4 * num_syms + delta,
+            b"kallsyms_relative_base": _relative_base_off(offsets_off, num_syms) + delta,
         }
         for name, va in table.items():
+            if name in m:  # newer kernels already list them
+                continue
             records.append((("r", name), va))
-        n_table = len(table)
+            n_table += 1
 
     # Decoded addresses are runtime (KASLR-shifted). A conventional System.map
     # holds canonical (linked) addresses, like `nm vmlinux`, so de-shift by the

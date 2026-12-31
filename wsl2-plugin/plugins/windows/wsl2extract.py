@@ -60,16 +60,27 @@ class WSL2Extract(interfaces.plugins.PluginInterface):
         maxaddr = layer.maximum_address
         file_handle = self.open(f"wsl2-{tag}.raw")
         written = 0
-        for i in range(0, maxaddr + 1, self._CHUNK):
-            n = min(self._CHUNK, maxaddr + 1 - i)
-            # pad=True: unmapped guest-physical holes are written as zeros so that
-            # file offset stays equal to the guest physical address.
-            file_handle.write(layer.read(i, n, pad=True))
-            written += n
-            if self._progress_callback:
-                self._progress_callback(
-                    (i / maxaddr) * 100, f"Extracting WSL2 guest ({tag})"
-                )
+        try:
+            for i in range(0, maxaddr + 1, self._CHUNK):
+                n = min(self._CHUNK, maxaddr + 1 - i)
+                # pad=True: unmapped guest-physical holes are written as zeros so
+                # that file offset stays equal to the guest physical address.
+                file_handle.write(layer.read(i, n, pad=True))
+                written += n
+                if self._progress_callback:
+                    self._progress_callback(
+                        (i / maxaddr) * 100, f"Extracting WSL2 guest ({tag})"
+                    )
+        except BaseException:  # including KeyboardInterrupt
+            # Volatility commits an unclosed file under its final name when the
+            # handler is destroyed, so an interrupted export would look complete
+            # while missing the high guest RAM (often the kernel itself).
+            file_handle.preferred_filename = f"wsl2-{tag}.partial.raw"
+            vollog.error(
+                f"Export interrupted: {written:#x} of {maxaddr + 1:#x} bytes written; "
+                f"{file_handle.preferred_filename} is truncated, do not analyse it."
+            )
+            raise
         file_handle.close()
 
         yield (0, (
