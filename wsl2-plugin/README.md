@@ -133,6 +133,9 @@ On a Windows 11 image with an active WSL2 distro (guest kernel
   addresses (the default). With runtime addresses (`--shifted`, or a live
   `/proc/kallsyms`), Volatility applies the KASLR shift twice and `linux.*` plugins
   return no rows without any error.
+- Run Volatility commands one after the other, or give each its own `--cache-path`. A run
+  without `-s` removes the Linux profile from the shared cache, so a `linux.*` plugin
+  running at the same time can stop with `Unsatisfied requirement`.
 - An interrupted export is named `*.partial.raw`: it may not contain the kernel.
 - The GPA layout assumes the standard one or two segments (low RAM at 0, high RAM
   at 4 GiB). A warning is logged for any other layout. Two segments (September 2026)
